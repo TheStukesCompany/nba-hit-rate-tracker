@@ -1,10 +1,39 @@
 export const THRESHOLDS = {
-  pts: [20, 25, 30], fg3m: [1, 2, 3, 4], reb: [5, 8, 10, 12, 15],
-  ast: [3, 5, 7, 10], team: [110, 115, 120, 125],
+  pts: [20, 25, 30],
+  fg3m: [1, 2, 3, 4],
+  reb: [5, 8, 10, 12, 15],
+  ast: [3, 5, 7, 10],
+  pra: [20, 25, 30, 35, 40],
+  pr: [15, 20, 25, 30],
+  pa: [15, 20, 25, 30],
+  ra: [8, 10, 12, 15],
+  team: [110, 115, 120, 125],
 };
-const PLAYER_STATS = ["pts", "fg3m", "reb", "ast"];
+
+const PLAYER_STATS = ["pts", "fg3m", "reb", "ast", "pra", "pr", "pa", "ra"];
+const COMBO_PARTS = {
+  pra: ["pts", "reb", "ast"],
+  pr: ["pts", "reb"],
+  pa: ["pts", "ast"],
+  ra: ["reb", "ast"],
+};
+
 const byDateDesc = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+export function statValue(game, stat) {
+  if (!game) return null;
+  const parts = COMBO_PARTS[stat];
+  if (parts) {
+    let sum = 0;
+    for (const p of parts) {
+      if (!isNum(game[p])) return null;
+      sum += game[p];
+    }
+    return sum;
+  }
+  return isNum(game[stat]) ? game[stat] : null;
+}
 
 export function appearances(games, player) {
   return games.filter((g) => g.player === player && !g.dnp).slice().sort(byDateDesc);
@@ -15,15 +44,46 @@ export function windowGames(list, w) {
   return list.slice(0, Number(w));
 }
 
-export function hitRate(list, stat, T) {
+export function filterGames(list, { ha, opponent } = {}) {
+  const opp = opponent ? String(opponent).trim().toLowerCase() : "";
+  return list.filter((g) => {
+    if (ha && g.ha !== ha) return false;
+    if (opp && String(g.opponent || "").trim().toLowerCase() !== opp) return false;
+    return true;
+  });
+}
+
+export function hitRate(list, stat, T, direction = "over") {
   let hits = 0, n = 0;
+  const isUnder = direction === "under";
   for (const g of list) {
-    const v = g[stat];
+    const v = statValue(g, stat);
     if (!isNum(v)) continue;
     n++;
-    if (v >= T) hits++;
+    const hit = isUnder ? (Number.isInteger(T) ? v <= T : v < T) : v >= T;
+    if (hit) hits++;
   }
   return { hits, n, pct: n ? (hits / n) * 100 : null };
+}
+
+export function currentStreak(list, stat, T, direction = "over") {
+  const isUnder = direction === "under";
+  let streak = 0;
+  for (const g of list) {
+    const v = statValue(g, stat);
+    if (!isNum(v)) break;
+    const hit = isUnder ? (Number.isInteger(T) ? v <= T : v < T) : v >= T;
+    if (hit) streak++;
+    else break;
+  }
+  return streak;
+}
+
+export function heatTier(pct) {
+  if (!isNum(pct)) return "none";
+  if (pct >= 70) return "hot";
+  if (pct >= 50) return "warm";
+  return "cold";
 }
 
 export function formatRate(r) {
@@ -40,37 +100,73 @@ export function sampleLabel(n) {
 }
 
 function avg(list, stat) {
-  const vals = list.map((g) => g[stat]).filter(isNum);
+  const vals = list.map((g) => statValue(g, stat)).filter(isNum);
   return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 }
 
-export function playerRows(games, window) {
+export function playerRows(games, window, filters) {
   const players = [...new Set(games.map((g) => g.player))];
   return players.map((player) => {
-    const apps = appearances(games, player);
-    const list = windowGames(apps, window);
+    const allApps = appearances(games, player);
+    const filtered = filters ? filterGames(allApps, filters) : allApps;
+    const list = windowGames(filtered, window);
     const rates = {};
     for (const s of PLAYER_STATS) for (const T of THRESHOLDS[s]) rates[`${s}_${T}`] = hitRate(list, s, T);
     const both = list.filter((g) => isNum(g.fg3m) && isNum(g.fg3a));
     const fga = both.reduce((a, g) => a + g.fg3a, 0);
     const fgm = both.reduce((a, g) => a + g.fg3m, 0);
-    const latest = apps[0] || games.find((g) => g.player === player);
+    const latest = allApps[0] || games.find((g) => g.player === player);
     return {
-      player, team: latest ? latest.team : "", gp: list.length, rates,
-      avg: { pts: avg(list, "pts"), fg3m: avg(list, "fg3m"), reb: avg(list, "reb"),
-             ast: avg(list, "ast"), fg3pct: fga ? (fgm / fga) * 100 : null },
+      player,
+      team: latest ? latest.team : "",
+      gp: list.length,
+      rates,
+      avg: {
+        pts: avg(list, "pts"),
+        fg3m: avg(list, "fg3m"),
+        reb: avg(list, "reb"),
+        ast: avg(list, "ast"),
+        pra: avg(list, "pra"),
+        pr: avg(list, "pr"),
+        pa: avg(list, "pa"),
+        ra: avg(list, "ra"),
+        fg3pct: fga ? (fgm / fga) * 100 : null,
+      },
       unverified: list.some((g) => !g.verified),
     };
   });
 }
 
+export function opponentDefenseRanks(teamGames) {
+  const teams = [...new Set(teamGames.map((g) => g.team))];
+  const entries = teams.map((team) => {
+    const list = teamGames.filter((g) => g.team === team);
+    const oppPpg = avg(list, "oppPts");
+    return { team, gp: list.length, oppPpg };
+  }).filter((e) => isNum(e.oppPpg));
+  entries.sort((a, b) => a.oppPpg - b.oppPpg);
+  const map = {};
+  entries.forEach((e, idx) => {
+    map[e.team] = { gp: e.gp, oppPpg: e.oppPpg, rank: idx + 1 };
+  });
+  return map;
+}
+
 export function teamRows(teamGames, window) {
   const teams = [...new Set(teamGames.map((g) => g.team))];
+  const defMap = opponentDefenseRanks(teamGames);
   return teams.map((team) => {
     const list = windowGames(teamGames.filter((g) => g.team === team).sort(byDateDesc), window);
     const rates = {};
     for (const T of THRESHOLDS.team) rates[T] = hitRate(list, "pts", T);
-    return { team, gp: list.length, rates, ppg: avg(list, "pts") };
+    return {
+      team,
+      gp: list.length,
+      rates,
+      ppg: avg(list, "pts"),
+      oppPpg: avg(list, "oppPts"),
+      defRank: defMap[team]?.rank ?? null,
+    };
   }).sort((a, b) => (b.ppg ?? -Infinity) - (a.ppg ?? -Infinity));
 }
 
@@ -134,10 +230,10 @@ export function parseCSV(text, kind) {
   return { records, errors };
 }
 
-export function consistency(games, stat, T, minN = 10) {
+export function consistency(games, stat, T, minN = 10, direction = "over") {
   const players = [...new Set(games.map((g) => g.player))];
   return players
-    .map((player) => ({ player, rate: hitRate(appearances(games, player), stat, T) }))
+    .map((player) => ({ player, rate: hitRate(appearances(games, player), stat, T, direction) }))
     .filter((x) => x.rate.n >= minN)
     .sort((a, b) => b.rate.pct - a.rate.pct || b.rate.n - a.rate.n);
 }

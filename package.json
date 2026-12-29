@@ -1,0 +1,14 @@
+{
+  "name": "ball-up-top",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ball Up Top — NBA Player & Team Hit-Rate Research SaaS",
+  "scripts": {
+    "test": "node --test tests/engine.test.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "stripe": "^17.7.0"
+  }
+}

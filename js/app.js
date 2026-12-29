@@ -1,195 +1,799 @@
-import { THRESHOLDS, appearances, windowGames, hitRate, formatRate, sampleLabel,
-  playerRows, teamRows, parseCSV, consistency } from './engine.js';
+import {
+  THRESHOLDS, appearances, windowGames, hitRate, formatRate, sampleLabel,
+  playerRows, teamRows, parseCSV, consistency, filterGames, opponentDefenseRanks,
+  currentStreak, heatTier, statValue
+} from './engine.js';
 import { SEED } from './data.js';
+import { renderBarChart } from './charts.js';
+import { AuthClient } from './auth.js';
 
 const LS_KEY = 'nbaHitRate.imported.v1';
-const MARKETS = { pts: 'Pts', fg3m: '3PM', reb: 'Reb', ast: 'Ast' };
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const empty = msg => `<div class="empty">${esc(msg)}</div>`;
+const MARKETS = {
+  pts: 'Points', fg3m: '3PM', reb: 'Rebounds', ast: 'Assists',
+  pra: 'PRA', pr: 'PR', pa: 'PA', ra: 'RA',
+};
+const SHORT_MARKETS = { pts: 'Pts', fg3m: '3PM', reb: 'Reb', ast: 'Ast', pra: 'PRA', pr: 'PR', pa: 'PA', ra: 'RA' };
+const PRO_MARKETS = new Set(['pra', 'pr', 'pa', 'ra']);
+const PRO_WINDOWS = new Set([10, 20, 'season']);
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const empty = (msg) => `<div class="empty">${esc(msg)}</div>`;
 const fmtNum = (v, d = 1) => (v == null || Number.isNaN(v)) ? '—' : (Number.isInteger(v) ? v : Number(v).toFixed(d));
+const badge = (cls, txt) => `<span class="badge ${cls}">${esc(txt)}</span>`;
 
 function loadImported() {
-  try { const o = JSON.parse(localStorage.getItem(LS_KEY)); return { playerGames: o?.playerGames || [], teamGames: o?.teamGames || [] }; }
-  catch { return { playerGames: [], teamGames: [] }; }
+  try {
+    const o = JSON.parse(localStorage.getItem(LS_KEY));
+    return { playerGames: o?.playerGames || [], teamGames: o?.teamGames || [] };
+  } catch {
+    return { playerGames: [], teamGames: [] };
+  }
 }
 let imported = loadImported();
 const saveImported = () => localStorage.setItem(LS_KEY, JSON.stringify(imported));
 
 function mergeBy(base, extra, keyFn) {
-  const m = new Map(); for (const r of base) m.set(keyFn(r), r); for (const r of extra) m.set(keyFn(r), r); return [...m.values()];
+  const m = new Map();
+  for (const r of base) m.set(keyFn(r), r);
+  for (const r of extra) m.set(keyFn(r), r);
+  return [...m.values()];
 }
-const pKey = r => `${r.player}|${r.date}`.toLowerCase();
-const tKey = r => `${r.team}|${r.date}`.toLowerCase();
+const pKey = (r) => `${r.player}|${r.date}`.toLowerCase();
+const tKey = (r) => `${r.team}|${r.date}`.toLowerCase();
+
+const auth = new AuthClient();
+let liveData = { playerGames: [], teamGames: [], slate: [], meta: { provider: 'Unverified Snapshot', isLive: false, lastUpdated: null } };
+
 function state() {
+  const basePlayers = liveData.playerGames.length ? liveData.playerGames : (SEED?.playerGames || []);
+  const baseTeams = liveData.teamGames.length ? liveData.teamGames : (SEED?.teamGames || []);
   return {
-    playerGames: mergeBy(SEED?.playerGames || [], imported.playerGames, pKey),
-    teamGames: mergeBy(SEED?.teamGames || [], imported.teamGames, tKey),
-    slate: SEED?.slate || [],
+    playerGames: mergeBy(basePlayers, imported.playerGames, pKey),
+    teamGames: mergeBy(baseTeams, imported.teamGames, tKey),
+    slate: liveData.slate.length ? liveData.slate : (SEED?.slate || []),
+    meta: liveData.meta,
   };
 }
 
-const ui = { tab: 'master', window: 10, search: '', player: '', teamWindow: 'season', cMarket: 'reb', cT: 8, cMin: 10, cWindow: 'season', sMarket: 'reb', sT: 8 };
-const TABS = { master: 'Player Master Table', log: 'Game Log', team: 'Team Scoring', slate: "Tonight's Slate", cons: 'Consistency', import: 'Import', dq: 'Data Quality' };
-const winSelect = (id, val) => `<select id="${id}">${[[5, 'Last 5'], [10, 'Last 10'], [20, 'Last 20'], ['season', 'Season']]
-  .map(([v, l]) => `<option value="${v}" ${String(v) === String(val) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-const parseWin = v => v === 'season' ? 'season' : Number(v);
-const badge = (cls, txt) => `<span class="badge ${cls}">${esc(txt)}</span>`;
+const ui = {
+  tab: 'slate',
+  window: 5,
+  search: '',
+  ha: '',
+  favOnly: false,
+  player: '',
+  teamWindow: 'season',
+  cMarket: 'reb',
+  cT: 8,
+  cDir: 'over',
+  cMin: 5,
+  cWindow: 5,
+  sMarket: 'pts',
+  sT: 20,
+  sDir: 'over',
+  sMinPct: 0,
+  sHideOut: true,
+  sSort: 'l5',
+  sSortDir: 'desc',
+  modalPlayer: null,
+  modalMarket: 'pts',
+  modalThreshold: 20,
+  modalWindow: 10,
+  modalDir: 'over',
+};
+
+const TABS = {
+  slate: "Tonight's Slate",
+  master: 'Player Master Table',
+  team: 'Team Scoring',
+  cons: 'Consistency',
+  log: 'Game Log',
+  import: 'Import & Sync',
+  dq: 'Data Quality',
+};
+
+const winSelect = (id, val) => {
+  const pro = auth.isPro();
+  return `<select id="${id}">${[[5, 'Last 5'], [10, 'Last 10'], [20, 'Last 20'], ['season', 'Season']]
+    .map(([v, l]) => `<option value="${v}" ${String(v) === String(val) ? 'selected' : ''}>${l}${!pro && PRO_WINDOWS.has(v) ? ' (Pro)' : ''}</option>`).join('')}</select>`;
+};
+const parseWin = (v) => (v === 'season' ? 'season' : Number(v));
+
+function enforceProWindow(w) {
+  if (!auth.isPro() && PRO_WINDOWS.has(w)) {
+    openPricingModal('Extended windows (Last 10, Last 20, Season) are part of Ball Up Top Pro.');
+    return false;
+  }
+  return true;
+}
+
+function enforceProMarket(m) {
+  if (!auth.isPro() && PRO_MARKETS.has(m)) {
+    openPricingModal('Combo markets (PRA, PR, PA, RA) are part of Ball Up Top Pro.');
+    return false;
+  }
+  return true;
+}
+
+function heatCell(rate) {
+  const tier = heatTier(rate?.pct);
+  return `<td class="num heat-${tier}">${formatRate(rate)}</td>`;
+}
+
+function renderHeaderStatus() {
+  const pill = document.getElementById('freshnessPill');
+  const m = liveData.meta;
+  if (m.isLive) {
+    const dt = m.lastUpdated ? new Date(m.lastUpdated).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Live';
+    pill.className = 'pill pill-live';
+    pill.textContent = `Live · ${m.provider} (${dt})`;
+  } else {
+    pill.className = 'pill pill-warn';
+    pill.textContent = 'Unverified Snapshot · Connect API or Import CSV';
+  }
+
+  const pb = document.getElementById('planBadge');
+  const pro = auth.isPro();
+  pb.className = pro ? 'pill pill-pro' : 'pill';
+  pb.textContent = pro ? (auth.profile?.plan === 'pro' ? 'Pro' : 'Pro (Demo)') : 'Free';
+
+  const authBtn = document.getElementById('authBtn');
+  authBtn.textContent = auth.user ? (auth.user.email || 'Account') : 'Sign In';
+
+  const upgBtn = document.getElementById('upgradeBtn');
+  upgBtn.textContent = pro ? 'Manage Plan' : `Upgrade Pro · ${auth.config.proPrice || '$9.99/mo'}`;
+}
 
 function renderTabs() {
   document.getElementById('tabs').innerHTML = Object.entries(TABS)
     .map(([k, l]) => `<button data-tab="${k}" class="${ui.tab === k ? 'active' : ''}">${l}</button>`).join('');
 }
-document.getElementById('tabs').addEventListener('click', e => { const t = e.target.dataset.tab; if (t) { ui.tab = t; render(); } });
 
-function viewMaster(s) {
-  const cols = Object.entries(MARKETS).flatMap(([m, l]) => THRESHOLDS[m].map(t => [`${m}_${t}`, `${l} ${t}+`]));
-  let rows = playerRows(s.playerGames, ui.window);
-  const q = ui.search.trim().toLowerCase();
-  if (q) rows = rows.filter(r => r.player.toLowerCase().includes(q) || (r.team || '').toLowerCase().includes(q));
-  const body = rows.length ? `<div class="tablewrap"><table><thead><tr><th>Player</th><th>Team</th><th>GP</th><th>Sample</th>
-    ${cols.map(c => `<th>${c[1]}</th>`).join('')}<th>PPG</th><th>3PM</th><th>3P%</th><th>RPG</th><th>APG</th></tr></thead><tbody>
-    ${rows.map(r => `<tr><td>${esc(r.player)}${r.unverified ? badge('unv', 'Unverified') : ''}</td><td>${esc(r.team)}</td><td class="num">${r.gp}</td>
-      <td class="muted">${sampleLabel(r.gp)}</td>${cols.map(([k]) => `<td class="num">${formatRate(r.rates[k] || { hits: 0, n: 0, pct: null })}</td>`).join('')}
-      <td class="num">${fmtNum(r.avg?.pts)}</td><td class="num">${fmtNum(r.avg?.fg3m)}</td>
-      <td class="num">${r.avg?.fg3pct == null ? '—' : fmtNum(r.avg.fg3pct * (r.avg.fg3pct <= 1 ? 100 : 1)) + '%'}</td>
-      <td class="num">${fmtNum(r.avg?.reb)}</td><td class="num">${fmtNum(r.avg?.ast)}</td></tr>`).join('')}</tbody></table></div>`
-    : empty(q ? 'No players match the search.' : 'Player data unavailable. Import game logs on the Import tab.');
-  return `<div class="controls">${winSelect('win', ui.window)}<input id="search" placeholder="Search player or team" value="${esc(ui.search)}">
-    <span class="muted">"—" = no eligible games with that stat recorded. GP counts appearances (DNPs excluded).</span></div>${body}`;
+function playerButton(name) {
+  const isFav = auth.favorites.has(name);
+  return `<button class="star-btn ${isFav ? 'fav' : ''}" data-fav="${esc(name)}" title="Toggle watchlist">${isFav ? '★' : '☆'}</button>` +
+    `<button class="player-link" data-player="${esc(name)}">${esc(name)}</button>`;
 }
 
-function viewLog(s) {
-  const players = [...new Set(s.playerGames.map(g => g.player))].sort();
-  if (!players.length) return empty('Game log data unavailable. Import player game CSVs on the Import tab.');
-  if (!players.includes(ui.player)) ui.player = players[0];
-  const games = s.playerGames.filter(g => g.player === ui.player).sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  const apps = appearances(s.playerGames, ui.player).length;
-  return `<div class="controls"><select id="logPlayer">${players.map(p => `<option ${p === ui.player ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
-    <span class="muted">${apps} appearance(s) · ${sampleLabel(apps)}</span></div>
-    <div class="tablewrap"><table><thead><tr><th>Date</th><th>Opponent</th><th>H/A</th><th>Min</th><th>Pts</th><th>3PM</th><th>3PA</th><th>Reb</th><th>Ast</th><th>Status / notes</th><th>Source</th></tr></thead><tbody>
-    ${games.map(g => `<tr><td>${esc(g.date)}</td><td>${esc(g.opponent) || '—'}</td><td>${esc(g.ha) || '—'}</td><td class="num">${fmtNum(g.minutes)}</td>
-      <td class="num">${fmtNum(g.pts)}</td><td class="num">${fmtNum(g.fg3m)}</td><td class="num">${fmtNum(g.fg3a)}</td><td class="num">${fmtNum(g.reb)}</td><td class="num">${fmtNum(g.ast)}</td>
-      <td>${g.dnp ? badge('out', 'DNP') : ''}${esc(g.notes)}</td><td class="muted">${esc(g.source)}${g.verified ? '' : badge('unv', 'Unverified')}</td></tr>`).join('')}
-    </tbody></table></div>`;
+function viewSlate(s) {
+  const pro = auth.isPro();
+  const defRanks = opponentDefenseRanks(s.teamGames);
+
+  // Build slate rows: use live slate if present, otherwise derive research board from available player games
+  let rows = [];
+  const usingFallbackBoard = !s.slate.length;
+  if (s.slate.length) {
+    rows = s.slate.map((item) => {
+      const m = item.line != null ? item.market : ui.sMarket;
+      const T = item.line != null ? item.line : ui.sT;
+      return { ...item, effMarket: m, effLine: T };
+    });
+  } else {
+    const players = [...new Set(s.playerGames.map((g) => g.player))];
+    rows = players.map((p) => {
+      const latest = appearances(s.playerGames, p)[0] || s.playerGames.find((g) => g.player === p);
+      return {
+        game: latest?.opponent ? `${latest.team} vs ${latest.opponent}` : 'No scheduled slate',
+        tipOff: '',
+        player: p,
+        team: latest?.team || '',
+        opponent: latest?.opponent || '',
+        ha: latest?.ha || '',
+        effMarket: ui.sMarket,
+        effLine: ui.sT,
+        status: 'available',
+        notes: 'No live slate loaded; showing latest player game-log benchmark.',
+      };
+    });
+  }
+
+  const q = ui.search.trim().toLowerCase();
+  let enriched = rows.map((r) => {
+    let apps = appearances(s.playerGames, r.player);
+    if (ui.ha) apps = filterGames(apps, { ha: ui.ha });
+    const m = r.effMarket;
+    const T = r.effLine;
+    const dir = ui.sDir;
+    const l5 = hitRate(windowGames(apps, 5), m, T, dir);
+    const l10 = pro ? hitRate(windowGames(apps, 10), m, T, dir) : null;
+    const l20 = pro ? hitRate(windowGames(apps, 20), m, T, dir) : null;
+    const season = pro ? hitRate(apps, m, T, dir) : null;
+    const streak = currentStreak(apps, m, T, dir);
+    const def = r.opponent ? defRanks[r.opponent] : null;
+    return { ...r, l5, l10, l20, season, streak, def, gp: apps.length };
+  });
+
+  if (q) enriched = enriched.filter((r) => r.player.toLowerCase().includes(q) || (r.team || '').toLowerCase().includes(q) || (r.game || '').toLowerCase().includes(q));
+  if (ui.favOnly) enriched = enriched.filter((r) => auth.favorites.has(r.player));
+  if (ui.sHideOut) enriched = enriched.filter((r) => r.status !== 'out');
+  if (ui.sMinPct > 0) enriched = enriched.filter((r) => (r.l5.pct ?? -1) >= ui.sMinPct);
+
+  const sortVal = (r) => {
+    if (ui.sSort === 'player') return r.player;
+    if (ui.sSort === 'l10') return r.l10?.pct ?? -1;
+    if (ui.sSort === 'season') return r.season?.pct ?? -1;
+    if (ui.sSort === 'streak') return r.streak;
+    return r.l5.pct ?? -1;
+  };
+  enriched.sort((a, b) => {
+    const va = sortVal(a), vb = sortVal(b);
+    const cmp = typeof va === 'string' ? va.localeCompare(vb) : va - vb;
+    return ui.sSortDir === 'asc' ? cmp : -cmp;
+  });
+
+  const mkOpts = Object.entries(MARKETS).map(([k, l]) => `<option value="${k}" ${k === ui.sMarket ? 'selected' : ''}>${l}${!pro && PRO_MARKETS.has(k) ? ' (Pro)' : ''}</option>`).join('');
+  const tOpts = THRESHOLDS[ui.sMarket].map((t) => `<option value="${t}" ${t === ui.sT ? 'selected' : ''}>${t}+</option>`).join('');
+
+  const controls = `
+    <div class="controls">
+      <select id="sMarket">${mkOpts}</select>
+      <select id="sT">${tOpts}</select>
+      <select id="sDir">
+        <option value="over" ${ui.sDir === 'over' ? 'selected' : ''}>Over / &ge;</option>
+        <option value="under" ${ui.sDir === 'under' ? 'selected' : ''}>Under / &le;</option>
+      </select>
+      <select id="haFilter">
+        <option value="">All Splits${!pro ? '' : ''}</option>
+        <option value="H" ${ui.ha === 'H' ? 'selected' : ''}>Home Only${!pro ? ' (Pro)' : ''}</option>
+        <option value="A" ${ui.ha === 'A' ? 'selected' : ''}>Away Only${!pro ? ' (Pro)' : ''}</option>
+      </select>
+      <select id="sMinPct">
+        <option value="0" ${ui.sMinPct === 0 ? 'selected' : ''}>Any L5 %</option>
+        <option value="60" ${ui.sMinPct === 60 ? 'selected' : ''}>L5 &ge; 60%</option>
+        <option value="80" ${ui.sMinPct === 80 ? 'selected' : ''}>L5 &ge; 80%</option>
+      </select>
+      <label class="muted"><input type="checkbox" id="favOnly" ${ui.favOnly ? 'checked' : ''}> Watchlist</label>
+      <label class="muted"><input type="checkbox" id="sHideOut" ${ui.sHideOut ? 'checked' : ''}> Hide Out</label>
+      <input id="search" placeholder="Search player, team, matchup…" value="${esc(ui.search)}">
+    </div>`;
+
+  const banner = usingFallbackBoard
+    ? `<div class="card muted">No scheduled games or sportsbook prop lines loaded for today yet. Showing available player game-log benchmarks at your selected threshold.</div>`
+    : '';
+
+  if (!enriched.length) {
+    return controls + banner + empty("Tonight's slate data unavailable for these filters.");
+  }
+
+  return controls + banner + `
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="sortable" data-sort="player">Player</th>
+            <th>Matchup</th>
+            <th>Market / Line</th>
+            <th class="sortable" data-sort="l5">Last 5</th>
+            <th class="sortable" data-sort="l10">Last 10</th>
+            <th>Last 20</th>
+            <th class="sortable" data-sort="season">Season</th>
+            <th class="sortable" data-sort="streak">Streak</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${enriched.map((r) => {
+            const st = r.status || 'available';
+            const rowCls = ['questionable', 'doubtful'].includes(st) ? 'flag' : st === 'out' ? 'out' : '';
+            const defTxt = r.def ? badge('def', `Def #${r.def.rank}`) : '';
+            const proLock = `<span class="pro-lock" data-upgrade="1">Pro</span>`;
+            const lineLabel = `${SHORT_MARKETS[r.effMarket] || r.effMarket} ${ui.sDir === 'under' ? 'U' : 'O'} ${r.effLine}${r.bookmaker ? ` · ${esc(r.bookmaker)}` : ''}`;
+            return `
+              <tr class="${rowCls}">
+                <td>${playerButton(r.player)} <span class="muted">${esc(r.team)}</span></td>
+                <td>${esc(r.game)} ${r.ha ? `<span class="muted">(${esc(r.ha)})</span>` : ''}${defTxt}</td>
+                <td><strong>${lineLabel}</strong></td>
+                ${heatCell(r.l5)}
+                ${pro ? heatCell(r.l10) : `<td class="num">${proLock}</td>`}
+                ${pro ? heatCell(r.l20) : `<td class="num">${proLock}</td>`}
+                ${pro ? heatCell(r.season) : `<td class="num">${proLock}</td>`}
+                <td class="num">${r.streak > 0 ? badge('streak', `${r.streak}G`) : '—'}</td>
+                <td>${badge(st, st)}</td>
+              </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function viewMaster(s) {
+  const pro = auth.isPro();
+  const visibleMarkets = pro ? Object.keys(SHORT_MARKETS) : ['pts', 'fg3m', 'reb', 'ast'];
+  const cols = visibleMarkets.flatMap((m) => THRESHOLDS[m].map((t) => [`${m}_${t}`, `${SHORT_MARKETS[m]} ${t}+`]));
+  const filters = ui.ha ? { ha: ui.ha } : null;
+  let rows = playerRows(s.playerGames, ui.window, filters);
+  const q = ui.search.trim().toLowerCase();
+  if (q) rows = rows.filter((r) => r.player.toLowerCase().includes(q) || (r.team || '').toLowerCase().includes(q));
+  if (ui.favOnly) rows = rows.filter((r) => auth.favorites.has(r.player));
+
+  const body = rows.length ? `
+    <div class="tablewrap"><table><thead><tr>
+      <th>Player</th><th>Team</th><th>GP</th><th>Sample</th>
+      ${cols.map((c) => `<th>${c[1]}</th>`).join('')}
+      <th>PPG</th><th>3PM</th><th>3P%</th><th>RPG</th><th>APG</th>${pro ? '<th>PRA</th>' : ''}
+    </tr></thead><tbody>
+      ${rows.map((r) => `<tr>
+        <td>${playerButton(r.player)}${r.unverified ? badge('unv', 'Unverified') : ''}</td>
+        <td>${esc(r.team)}</td>
+        <td class="num">${r.gp}</td>
+        <td class="muted">${sampleLabel(r.gp)}</td>
+        ${cols.map(([k]) => heatCell(r.rates[k] || { hits: 0, n: 0, pct: null })).join('')}
+        <td class="num">${fmtNum(r.avg?.pts)}</td>
+        <td class="num">${fmtNum(r.avg?.fg3m)}</td>
+        <td class="num">${r.avg?.fg3pct == null ? '—' : fmtNum(r.avg.fg3pct * (r.avg.fg3pct <= 1 ? 100 : 1)) + '%'}</td>
+        <td class="num">${fmtNum(r.avg?.reb)}</td>
+        <td class="num">${fmtNum(r.avg?.ast)}</td>
+        ${pro ? `<td class="num">${fmtNum(r.avg?.pra)}</td>` : ''}
+      </tr>`).join('')}
+    </tbody></table></div>`
+    : empty(q ? 'No players match the search.' : 'Player data unavailable. Import game logs on the Import & Sync tab.');
+
+  return `
+    <div class="controls">
+      ${winSelect('win', ui.window)}
+      <select id="haFilter">
+        <option value="">All Games</option>
+        <option value="H" ${ui.ha === 'H' ? 'selected' : ''}>Home Only${!pro ? ' (Pro)' : ''}</option>
+        <option value="A" ${ui.ha === 'A' ? 'selected' : ''}>Away Only${!pro ? ' (Pro)' : ''}</option>
+      </select>
+      <label class="muted"><input type="checkbox" id="favOnly" ${ui.favOnly ? 'checked' : ''}> Watchlist</label>
+      <input id="search" placeholder="Search player or team" value="${esc(ui.search)}">
+      <span class="muted">Click any player name for interactive charts &amp; splits.</span>
+    </div>${body}`;
 }
 
 function viewTeam(s) {
   const rows = teamRows(s.teamGames, ui.teamWindow);
-  const body = rows.length ? `<div class="tablewrap"><table><thead><tr><th>Rank</th><th>Team</th><th>GP</th><th>Sample</th>
-    ${THRESHOLDS.team.map(t => `<th>${t}+</th>`).join('')}<th>PPG</th></tr></thead><tbody>
-    ${rows.map((r, i) => `<tr><td class="num">${i + 1}</td><td>${esc(r.team)}</td><td class="num">${r.gp}</td><td class="muted">${sampleLabel(r.gp)}</td>
-      ${THRESHOLDS.team.map(t => `<td class="num">${formatRate(r.rates[t] || { hits: 0, n: 0, pct: null })}</td>`).join('')}<td class="num">${fmtNum(r.ppg)}</td></tr>`).join('')}
-    </tbody></table></div>` : empty('Team scoring data unavailable. Import team game CSVs (final scores) on the Import tab.');
-  return `<div class="controls">${winSelect('teamWin', ui.teamWindow)}<span class="muted">Hit rates computed from individual final scores, never inferred from PPG.</span></div>${body}`;
-}
+  const body = rows.length ? `
+    <div class="tablewrap"><table><thead><tr>
+      <th>Rank</th><th>Team</th><th>GP</th><th>Sample</th>
+      ${THRESHOLDS.team.map((t) => `<th>${t}+</th>`).join('')}
+      <th>PPG</th><th>Opp PPG</th><th>Def Rank</th>
+    </tr></thead><tbody>
+      ${rows.map((r, i) => `<tr>
+        <td class="num">${i + 1}</td>
+        <td><strong>${esc(r.team)}</strong></td>
+        <td class="num">${r.gp}</td>
+        <td class="muted">${sampleLabel(r.gp)}</td>
+        ${THRESHOLDS.team.map((t) => heatCell(r.rates[t] || { hits: 0, n: 0, pct: null })).join('')}
+        <td class="num">${fmtNum(r.ppg)}</td>
+        <td class="num">${fmtNum(r.oppPpg)}</td>
+        <td class="num">${r.defRank ? `#${r.defRank}` : '—'}</td>
+      </tr>`).join('')}
+    </tbody></table></div>`
+    : empty('Team scoring data unavailable. Refresh Live Data or import team game CSVs.');
 
-function viewSlate(s) {
-  if (!s.slate.length) return empty("Tonight's slate data unavailable. No games or availability have been loaded.");
-  const m = ui.sMarket, T = ui.sT;
-  const mkOpts = Object.entries(MARKETS).map(([k, l]) => `<option value="${k}" ${k === m ? 'selected' : ''}>${l}</option>`).join('');
-  const tOpts = THRESHOLDS[m].map(t => `<option ${t === T ? 'selected' : ''}>${t}</option>`).join('');
-  return `<div class="controls"><select id="sMarket">${mkOpts}</select><select id="sT">${tOpts}</select>
-    <span class="muted">Questionable/doubtful/out players are flagged and must not be treated as confirmed active.</span></div>
-    <div class="tablewrap"><table><thead><tr><th>Game</th><th>Player</th><th>Team</th><th>Market</th><th>Threshold</th><th>Last 5</th><th>Last 10</th><th>Season</th><th>Availability</th><th>Notes</th></tr></thead><tbody>
-    ${s.slate.map(r => {
-      const apps = appearances(s.playerGames, r.player);
-      const rate = w => formatRate(hitRate(windowGames(apps, w), m, T));
-      const st = r.status || 'unknown', flag = ['questionable', 'doubtful'].includes(st) ? 'flag' : st === 'out' ? 'out' : '';
-      return `<tr class="${flag}"><td>${esc(r.game)}</td><td>${esc(r.player)}</td><td>${esc(r.team)}</td><td>${MARKETS[m]}</td><td class="num">${T}+</td>
-        <td class="num">${rate(5)}</td><td class="num">${rate(10)}</td><td class="num">${rate('season')}</td><td>${badge(st, st)}</td><td>${esc(r.notes)}</td></tr>`;
-    }).join('')}</tbody></table></div>`;
+  return `<div class="controls">${winSelect('teamWin', ui.teamWindow)}<span class="muted">Hit rates computed from individual final scores, never inferred from PPG. Def Rank #1 = lowest Opp PPG.</span></div>${body}`;
 }
 
 function viewCons(s) {
-  const m = ui.cMarket; if (!THRESHOLDS[m].includes(ui.cT)) ui.cT = THRESHOLDS[m][0];
-  const pool = s.playerGames.filter(g => !g.dnp);
-  const players = [...new Set(pool.map(g => g.player))];
-  const windowed = players.flatMap(p => windowGames(appearances(s.playerGames, p), ui.cWindow));
-  const list = consistency(windowed, m, ui.cT, ui.cMin);
-  const body = list.length ? `<div class="tablewrap"><table><thead><tr><th>#</th><th>Player</th><th>${MARKETS[m]} ${ui.cT}+</th><th>Sample</th></tr></thead><tbody>
-    ${list.map((r, i) => `<tr><td class="num">${i + 1}</td><td>${esc(r.player)}</td><td class="num">${formatRate(r.rate)}</td><td class="muted">${sampleLabel(r.rate.n)}</td></tr>`).join('')}
-    </tbody></table></div>` : empty(`No players have at least ${ui.cMin} eligible games for this market. Data unavailable at this sample size.`);
-  return `<div class="controls"><select id="cMarket">${Object.entries(MARKETS).map(([k, l]) => `<option value="${k}" ${k === m ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <select id="cT">${THRESHOLDS[m].map(t => `<option ${t === ui.cT ? 'selected' : ''}>${t}</option>`).join('')}</select>
-    ${winSelect('cWin', ui.cWindow)}<label class="muted">Min sample <input id="cMin" type="number" min="1" value="${ui.cMin}" style="width:70px"></label>
-    <span class="muted">All players compared at the same threshold.</span></div>${body}`;
+  const pro = auth.isPro();
+  const m = ui.cMarket;
+  if (!THRESHOLDS[m].includes(ui.cT)) ui.cT = THRESHOLDS[m][0];
+  const pool = s.playerGames.filter((g) => !g.dnp);
+  const players = [...new Set(pool.map((g) => g.player))];
+  const windowed = players.flatMap((p) => windowGames(appearances(s.playerGames, p), ui.cWindow));
+  const list = consistency(windowed, m, ui.cT, ui.cMin, ui.cDir);
+
+  const body = list.length ? `
+    <div class="tablewrap"><table><thead><tr><th>#</th><th>Player</th><th>${SHORT_MARKETS[m]} ${ui.cDir === 'under' ? '≤' : '≥'} ${ui.cT}</th><th>Sample</th></tr></thead><tbody>
+      ${list.map((r, i) => `<tr>
+        <td class="num">${i + 1}</td>
+        <td>${playerButton(r.player)}</td>
+        ${heatCell(r.rate)}
+        <td class="muted">${sampleLabel(r.rate.n)}</td>
+      </tr>`).join('')}
+    </tbody></table></div>`
+    : empty(`No players have at least ${ui.cMin} eligible games for this market. Data unavailable at this sample size.`);
+
+  return `
+    <div class="controls">
+      <select id="cMarket">${Object.entries(MARKETS).map(([k, l]) => `<option value="${k}" ${k === m ? 'selected' : ''}>${l}${!pro && PRO_MARKETS.has(k) ? ' (Pro)' : ''}</option>`).join('')}</select>
+      <select id="cT">${THRESHOLDS[m].map((t) => `<option ${t === ui.cT ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <select id="cDir">
+        <option value="over" ${ui.cDir === 'over' ? 'selected' : ''}>Over / &ge;</option>
+        <option value="under" ${ui.cDir === 'under' ? 'selected' : ''}>Under / &le;</option>
+      </select>
+      ${winSelect('cWin', ui.cWindow)}
+      <label class="muted">Min sample <input id="cMin" type="number" min="1" value="${ui.cMin}" style="width:70px"></label>
+    </div>${body}`;
+}
+
+function viewLog(s) {
+  const players = [...new Set(s.playerGames.map((g) => g.player))].sort();
+  if (!players.length) return empty('Game log data unavailable. Import player game CSVs on the Import & Sync tab.');
+  if (!players.includes(ui.player)) ui.player = players[0];
+  const games = s.playerGames.filter((g) => g.player === ui.player).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const apps = appearances(s.playerGames, ui.player).length;
+  return `
+    <div class="controls">
+      <select id="logPlayer">${players.map((p) => `<option ${p === ui.player ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+      <span class="muted">${apps} appearance(s) · ${sampleLabel(apps)}</span>
+      <button class="btn" data-player="${esc(ui.player)}">Open Chart &amp; Splits</button>
+    </div>
+    <div class="tablewrap"><table><thead><tr>
+      <th>Date</th><th>Opponent</th><th>H/A</th><th>Min</th><th>Pts</th><th>3PM</th><th>3PA</th><th>Reb</th><th>Ast</th><th>PRA</th><th>Status / notes</th><th>Source</th>
+    </tr></thead><tbody>
+      ${games.map((g) => `<tr>
+        <td>${esc(g.date)}</td>
+        <td>${esc(g.opponent) || '—'}</td>
+        <td>${esc(g.ha) || '—'}</td>
+        <td class="num">${fmtNum(g.minutes)}</td>
+        <td class="num">${fmtNum(g.pts)}</td>
+        <td class="num">${fmtNum(g.fg3m)}</td>
+        <td class="num">${fmtNum(g.fg3a)}</td>
+        <td class="num">${fmtNum(g.reb)}</td>
+        <td class="num">${fmtNum(g.ast)}</td>
+        <td class="num">${fmtNum(statValue(g, 'pra'))}</td>
+        <td>${g.dnp ? badge('out', 'DNP') : ''}${esc(g.notes)}</td>
+        <td class="muted">${esc(g.source)}${g.verified ? '' : badge('unv', 'Unverified')}</td>
+      </tr>`).join('')}
+    </tbody></table></div>`;
 }
 
 let importMsg = '';
 function viewImport() {
-  return `<div class="card"><div class="controls"><select id="impKind"><option value="player">Player games</option><option value="team">Team games</option></select>
-    <input type="file" id="impFile" accept=".csv,text/csv"><button class="btn" id="impBtn">Parse &amp; merge</button>
-    <button class="btn danger" id="clearBtn">Clear imported data</button></div>
-    <textarea id="impText" placeholder="Paste CSV with header row here (see README for headers)"></textarea>
-    <div id="impMsg">${importMsg}</div></div>
+  return `
+    <div class="card">
+      <div class="controls">
+        <button class="btn btn-primary" id="refreshLiveBtn">Refresh Live NBA Data</button>
+        <span class="muted">Fetches latest completed box scores &amp; today's slate via <code>/api/data</code>.</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="controls">
+        <select id="impKind"><option value="player">Player games</option><option value="team">Team games</option></select>
+        <input type="file" id="impFile" accept=".csv,text/csv">
+        <button class="btn" id="impBtn">Parse &amp; merge</button>
+        <button class="btn danger" id="clearBtn">Clear imported data</button>
+      </div>
+      <textarea id="impText" placeholder="Paste CSV with header row here (see README for headers)"></textarea>
+      <div id="impMsg">${importMsg}</div>
+    </div>
     <p class="muted">Stored locally in your browser: ${imported.playerGames.length} player game(s), ${imported.teamGames.length} team game(s). Rows with same player/team + date replace earlier ones.</p>
-    <div class="card muted">Player header: <code>player,team,date,opponent,ha,minutes,pts,fg3m,fg3a,reb,ast,dnp,notes,verified,source</code><br>
-    Team header: <code>team,date,opponent,ha,pts,oppPts,verified,source</code></div>`;
+    <div class="card muted">
+      Player header: <code>player,team,date,opponent,ha,minutes,pts,fg3m,fg3a,reb,ast,dnp,notes,verified,source</code><br>
+      Team header: <code>team,date,opponent,ha,pts,oppPts,verified,source</code>
+    </div>`;
 }
+
 function doImport() {
-  const kind = document.getElementById('impKind').value, text = document.getElementById('impText').value;
-  if (!text.trim()) { importMsg = '<div class="errors">No CSV text provided.</div>'; return render(); }
-  let res; try { res = parseCSV(text, kind); } catch (e) { res = { records: [], errors: [String(e.message || e)] }; }
+  const kind = document.getElementById('impKind').value;
+  const text = document.getElementById('impText').value;
+  if (!text.trim()) {
+    importMsg = '<div class="errors">No CSV text provided.</div>';
+    return render();
+  }
+  let res;
+  try { res = parseCSV(text, kind); } catch (e) { res = { records: [], errors: [String(e.message || e)] }; }
   const recs = res?.records || [], errs = res?.errors || [];
   if (kind === 'player') imported.playerGames = mergeBy(imported.playerGames, recs, pKey);
   else imported.teamGames = mergeBy(imported.teamGames, recs, tKey);
   saveImported();
   importMsg = `<div class="ok">Imported ${recs.length} ${kind} record(s).</div>` +
-    (errs.length ? `<div class="errors">${errs.length} error(s):\n${errs.map(e => esc(typeof e === 'string' ? e : JSON.stringify(e))).join('\n')}</div>` : '');
+    (errs.length ? `<div class="errors">${errs.length} error(s):\n${errs.map((e) => esc(typeof e === 'string' ? e : JSON.stringify(e))).join('\n')}</div>` : '');
   render();
 }
 
 function viewDQ(s) {
-  const unv = s.playerGames.filter(g => !g.verified).length;
-  const nullPts = s.playerGames.filter(g => !g.dnp && g.pts == null).length;
-  return `<div class="card"><h3>Current dataset</h3><ul>
-    <li>${s.playerGames.length} player game rows (${unv} unverified), ${s.teamGames.length} team game rows, ${s.slate.length} slate rows.</li>
-    <li>${nullPts} appearance rows have no points recorded; those games are excluded from points denominators.</li></ul></div>
-    <div class="card"><h3>Rules</h3><ul>
-    <li>Every rate is shown as hits/opportunities (pct). A percentage is never shown alone.</li>
-    <li>DNPs and games not appeared in are not appearances. Games with a missing stat are excluded from that stat's denominator.</li>
-    <li>Windows show actual sample size: a player with 7 games has a sample of 7, not 10.</li>
-    <li>Seed data is a prior rebounds-only snapshot marked <em>Unverified</em>; its dates are ordering placeholders. Replace via import with sourced game logs.</li>
-    <li>Team hit rates come only from individual final scores, never from PPG.</li>
-    <li>Questionable/doubtful/out players are never treated as confirmed active. Recheck status near tip-off.</li>
-    <li>Missing data is shown as unavailable — nothing is estimated or fabricated.</li></ul></div>`;
+  const unv = s.playerGames.filter((g) => !g.verified).length;
+  const nullPts = s.playerGames.filter((g) => !g.dnp && g.pts == null).length;
+  return `
+    <div class="card"><h3>Current dataset</h3><ul>
+      <li>Provider: <strong>${esc(s.meta.provider)}</strong> (${s.meta.isLive ? 'Live feed' : 'Unverified fallback'})</li>
+      <li>${s.playerGames.length} player game rows (${unv} unverified), ${s.teamGames.length} team game rows, ${s.slate.length} slate rows.</li>
+      <li>${nullPts} appearance rows have no points recorded; those games are excluded from points denominators.</li>
+    </ul></div>
+    <div class="card"><h3>Data integrity rules</h3><ul>
+      <li>Every rate is shown as hits/opportunities (pct). A percentage is never shown alone.</li>
+      <li>DNPs and games not appeared in are not appearances. Combo stats (PRA/PR/PA/RA) require all component stats to be present.</li>
+      <li>Windows show actual sample size: a player with 7 games has a sample of 7, not 10.</li>
+      <li>Team hit rates come only from individual final scores, never from PPG.</li>
+      <li>Questionable/doubtful/out players are never treated as confirmed active. Recheck status near tip-off.</li>
+      <li>Missing data is shown as unavailable — nothing is estimated or fabricated.</li>
+    </ul></div>`;
 }
 
-const VIEWS = { master: viewMaster, log: viewLog, team: viewTeam, slate: viewSlate, cons: viewCons, import: viewImport, dq: viewDQ };
+// Modals
+function showModal(title, html) {
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalBody').innerHTML = html;
+  document.getElementById('modalRoot').classList.remove('hidden');
+}
+
+function closeModal() {
+  document.getElementById('modalRoot').classList.add('hidden');
+  ui.modalPlayer = null;
+}
+
+function renderPlayerModal() {
+  const s = state();
+  const player = ui.modalPlayer;
+  if (!player) return;
+  const allApps = appearances(s.playerGames, player);
+  const wList = windowGames(allApps, ui.modalWindow);
+  const m = ui.modalMarket, T = ui.modalThreshold, dir = ui.modalDir;
+  const overall = hitRate(wList, m, T, dir);
+  const home = hitRate(filterGames(allApps, { ha: 'H' }), m, T, dir);
+  const away = hitRate(filterGames(allApps, { ha: 'A' }), m, T, dir);
+  const streak = currentStreak(allApps, m, T, dir);
+  const latest = allApps[0];
+  const opp = latest?.opponent;
+  const h2h = opp ? hitRate(filterGames(allApps, { opponent: opp }), m, T, dir) : null;
+  const isFav = auth.favorites.has(player);
+
+  const html = `
+    <div class="controls">
+      <select id="mMarket">${Object.entries(MARKETS).map(([k, l]) => `<option value="${k}" ${k === m ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <label class="muted">Line <input id="mThresh" type="number" step="0.5" value="${T}" style="width:80px"></label>
+      <select id="mDir">
+        <option value="over" ${dir === 'over' ? 'selected' : ''}>Over / &ge;</option>
+        <option value="under" ${dir === 'under' ? 'selected' : ''}>Under / &le;</option>
+      </select>
+      <select id="mWin">${[[5, 'Last 5'], [10, 'Last 10'], [20, 'Last 20'], ['season', 'Season']]
+        .map(([v, l]) => `<option value="${v}" ${String(v) === String(ui.modalWindow) ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <button class="btn" id="mFavBtn">${isFav ? '★ Saved' : '☆ Add Watchlist'}</button>
+    </div>
+
+    <div class="grid-cards">
+      <div class="stat-box"><div class="lbl">Window Hit Rate</div><div class="val">${formatRate(overall)}</div></div>
+      <div class="stat-box"><div class="lbl">Home Split (Season)</div><div class="val">${formatRate(home)}</div></div>
+      <div class="stat-box"><div class="lbl">Away Split (Season)</div><div class="val">${formatRate(away)}</div></div>
+      <div class="stat-box"><div class="lbl">Active Streak</div><div class="val">${streak}G</div></div>
+      ${opp ? `<div class="stat-box"><div class="lbl">H2H vs ${esc(opp)}</div><div class="val">${formatRate(h2h)}</div></div>` : ''}
+    </div>
+
+    ${renderBarChart(wList, m, T, dir)}
+
+    <div class="tablewrap"><table><thead><tr>
+      <th>Date</th><th>Opp</th><th>H/A</th><th>Min</th><th>Pts</th><th>Reb</th><th>Ast</th><th>3PM</th><th>PRA</th>
+    </tr></thead><tbody>
+      ${wList.map((g) => `<tr>
+        <td>${esc(g.date)}</td><td>${esc(g.opponent) || '—'}</td><td>${esc(g.ha) || '—'}</td>
+        <td class="num">${fmtNum(g.minutes)}</td><td class="num">${fmtNum(g.pts)}</td>
+        <td class="num">${fmtNum(g.reb)}</td><td class="num">${fmtNum(g.ast)}</td>
+        <td class="num">${fmtNum(g.fg3m)}</td><td class="num">${fmtNum(statValue(g, 'pra'))}</td>
+      </tr>`).join('')}
+    </tbody></table></div>`;
+  showModal(`${player} (${latest?.team || 'NBA'}) — Research Profile`, html);
+}
+
+function openPricingModal(reason = '') {
+  const pro = auth.isPro();
+  const stripeReady = auth.config.stripeEnabled;
+  showModal('Ball Up Top — Plans & Pricing', `
+    ${reason ? `<div class="disclaimer">${esc(reason)}</div>` : ''}
+    <div class="pricing-grid">
+      <div class="tier-card">
+        <h3>Free</h3>
+        <div class="tier-price">$0</div>
+        <ul>
+          <li>Last 5 games hit-rate window</li>
+          <li>Core markets (Pts, 3PM, Reb, Ast)</li>
+          <li>Game logs &amp; Team Scoring</li>
+          <li>CSV import &amp; local watchlist</li>
+        </ul>
+        <button class="btn" id="closePricingBtn">Current Free Tier</button>
+      </div>
+      <div class="tier-card featured">
+        <h3>Pro</h3>
+        <div class="tier-price">${esc(auth.config.proPrice || '$9.99/mo')}</div>
+        <ul>
+          <li>All windows (L5, L10, L20, Season)</li>
+          <li>Combo markets (PRA, PR, PA, RA)</li>
+          <li>Home/Away splits &amp; H2H history</li>
+          <li>Cloud-synced watchlist &amp; full slate</li>
+        </ul>
+        ${stripeReady
+          ? `<button class="btn btn-primary" id="checkoutBtn">${pro ? 'Manage Billing' : 'Upgrade with Stripe'}</button>`
+          : `<button class="btn btn-primary" id="demoProBtn">${pro ? 'Disable Demo Pro Preview' : 'Enable Demo Pro Preview'}</button>
+             <p class="muted" style="margin-top:8px">Stripe keys not configured yet — toggle Demo Pro to preview all Pro features.</p>`}
+      </div>
+    </div>`);
+}
+
+function openAuthModal() {
+  if (auth.user) {
+    showModal('Account', `
+      <div class="card">
+        <p>Signed in as <strong>${esc(auth.user.email)}</strong></p>
+        <p>Plan: <strong>${auth.isPro() ? 'Pro' : 'Free'}</strong></p>
+        <div class="controls">
+          ${auth.profile?.stripe_customer_id ? '<button class="btn" id="portalBtn">Manage Subscription</button>' : ''}
+          <button class="btn danger" id="signOutBtn">Sign Out</button>
+        </div>
+      </div>`);
+    return;
+  }
+  const sbReady = Boolean(auth.sb);
+  showModal('Sign In / Create Account', `
+    ${!sbReady ? '<div class="disclaimer">Supabase Auth is not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in Netlify to enable cloud accounts.</div>' : ''}
+    <div class="card">
+      <div class="controls">
+        <input id="authEmail" type="email" placeholder="Email" style="min-width:220px">
+        <input id="authPass" type="password" placeholder="Password" style="min-width:180px">
+      </div>
+      <div class="controls">
+        <button class="btn btn-primary" id="doSignIn" ${!sbReady ? 'disabled' : ''}>Sign In</button>
+        <button class="btn" id="doSignUp" ${!sbReady ? 'disabled' : ''}>Create Account</button>
+      </div>
+      <div id="authMsg" class="muted"></div>
+    </div>`);
+}
+
+const LEGAL_COPY = {
+  privacy: ['Privacy Policy', '<p>Ball Up Top stores your saved watchlists and account preferences securely. Imported CSV game logs remain in your browser localStorage unless uploaded to your own database. We do not sell personal user data.</p>'],
+  terms: ['Terms of Service', '<p>Ball Up Top is a historical sports statistics research tool. All hit rates are calculated strictly from recorded game logs. Subscriptions renew monthly and can be canceled anytime via the billing portal.</p>'],
+  responsible: ['Responsible Gambling', '<p>Ball Up Top provides historical statistical research, not betting advice or picks. Never wager more than you can afford to lose. If you or someone you know has a gambling problem, call <strong>1-800-GAMBLER</strong> or visit <a href="https://www.ncpgambling.org" target="_blank" rel="noopener">ncpgambling.org</a>.</p>'],
+  disclaimer: ['Research Disclaimer', '<p>Historical hit rates are research indicators, not guarantees or predictions of future performance. Always verify player active/injury status and official starting lineups close to tip-off.</p>'],
+};
+
+const VIEWS = { slate: viewSlate, master: viewMaster, team: viewTeam, cons: viewCons, log: viewLog, import: viewImport, dq: viewDQ };
+
 function render() {
+  renderHeaderStatus();
   renderTabs();
   const v = document.getElementById('view');
-  try { v.innerHTML = VIEWS[ui.tab](state()); } catch (e) { v.innerHTML = empty('Data unavailable: ' + e.message); console.error(e); }
+  try {
+    v.innerHTML = VIEWS[ui.tab](state());
+  } catch (e) {
+    v.innerHTML = empty('Data unavailable: ' + e.message);
+    console.error(e);
+  }
 }
 
+async function fetchLiveData() {
+  try {
+    const res = await fetch('/api/data');
+    if (res.ok) {
+      const json = await res.json();
+      if (json && (json.playerGames || json.teamGames || json.slate)) {
+        liveData = json;
+      }
+    }
+  } catch {
+    // Offline or plain python3 http.server — keep SEED fallback cleanly
+  }
+  render();
+}
+
+// Event delegation
+document.getElementById('tabs').addEventListener('click', (e) => {
+  const t = e.target.dataset.tab;
+  if (t) { ui.tab = t; render(); }
+});
+document.getElementById('authBtn').addEventListener('click', openAuthModal);
+document.getElementById('upgradeBtn').addEventListener('click', () => openPricingModal());
+document.getElementById('modalClose').addEventListener('click', closeModal);
+document.getElementById('modalRoot').addEventListener('click', (e) => {
+  if (e.target.id === 'modalRoot') closeModal();
+});
+document.querySelector('.footer-links').addEventListener('click', (e) => {
+  const k = e.target.dataset.legal;
+  if (k && LEGAL_COPY[k]) showModal(LEGAL_COPY[k][0], `<div class="card">${LEGAL_COPY[k][1]}</div>`);
+});
+
 const view = document.getElementById('view');
-view.addEventListener('change', e => {
+view.addEventListener('change', (e) => {
   const id = e.target.id, val = e.target.value;
-  if (id === 'win') ui.window = parseWin(val);
-  else if (id === 'logPlayer') ui.player = val;
-  else if (id === 'teamWin') ui.teamWindow = parseWin(val);
-  else if (id === 'cMarket') { ui.cMarket = val; ui.cT = THRESHOLDS[val][0]; }
-  else if (id === 'cT') ui.cT = Number(val);
-  else if (id === 'cWin') ui.cWindow = parseWin(val);
-  else if (id === 'cMin') ui.cMin = Math.max(1, Number(val) || 1);
-  else if (id === 'sMarket') { ui.sMarket = val; ui.sT = THRESHOLDS[val][0]; }
+  if (id === 'win') { const w = parseWin(val); if (!enforceProWindow(w)) return render(); ui.window = w; }
+  else if (id === 'haFilter') { if (val && !auth.isPro()) { openPricingModal('Home/Away splits are part of Ball Up Top Pro.'); return render(); } ui.ha = val; }
+  else if (id === 'favOnly') ui.favOnly = e.target.checked;
+  else if (id === 'sHideOut') ui.sHideOut = e.target.checked;
+  else if (id === 'sMarket') { if (!enforceProMarket(val)) return render(); ui.sMarket = val; ui.sT = THRESHOLDS[val][0]; }
   else if (id === 'sT') ui.sT = Number(val);
+  else if (id === 'sDir') ui.sDir = val;
+  else if (id === 'sMinPct') ui.sMinPct = Number(val);
+  else if (id === 'logPlayer') ui.player = val;
+  else if (id === 'teamWin') { const w = parseWin(val); if (!enforceProWindow(w)) return render(); ui.teamWindow = w; }
+  else if (id === 'cMarket') { if (!enforceProMarket(val)) return render(); ui.cMarket = val; ui.cT = THRESHOLDS[val][0]; }
+  else if (id === 'cT') ui.cT = Number(val);
+  else if (id === 'cDir') ui.cDir = val;
+  else if (id === 'cWin') { const w = parseWin(val); if (!enforceProWindow(w)) return render(); ui.cWindow = w; }
+  else if (id === 'cMin') ui.cMin = Math.max(1, Number(val) || 1);
   else if (id === 'impFile') {
-    const f = e.target.files[0]; if (f) f.text().then(t => { document.getElementById('impText').value = t; });
+    const f = e.target.files[0];
+    if (f) f.text().then((t) => { document.getElementById('impText').value = t; });
     return;
   } else return;
   render();
 });
-view.addEventListener('input', e => {
+
+view.addEventListener('input', (e) => {
   if (e.target.id === 'search') {
-    ui.search = e.target.value; const pos = e.target.selectionStart; render();
-    const s = document.getElementById('search'); s.focus(); s.setSelectionRange(pos, pos);
+    ui.search = e.target.value;
+    const pos = e.target.selectionStart;
+    render();
+    const s = document.getElementById('search');
+    if (s) { s.focus(); s.setSelectionRange(pos, pos); }
   }
 });
-view.addEventListener('click', e => {
+
+view.addEventListener('click', async (e) => {
+  const pBtn = e.target.closest('[data-player]');
+  if (pBtn) {
+    ui.modalPlayer = pBtn.dataset.player;
+    ui.modalMarket = ui.tab === 'slate' ? ui.sMarket : 'pts';
+    ui.modalThreshold = ui.tab === 'slate' ? ui.sT : THRESHOLDS[ui.modalMarket][0];
+    renderPlayerModal();
+    return;
+  }
+  const fBtn = e.target.closest('[data-fav]');
+  if (fBtn) {
+    await auth.toggleFavorite(fBtn.dataset.fav);
+    render();
+    return;
+  }
+  const sortTh = e.target.closest('[data-sort]');
+  if (sortTh) {
+    const k = sortTh.dataset.sort;
+    if (ui.sSort === k) ui.sSortDir = ui.sSortDir === 'desc' ? 'asc' : 'desc';
+    else { ui.sSort = k; ui.sSortDir = 'desc'; }
+    render();
+    return;
+  }
+  if (e.target.closest('[data-upgrade]')) { openPricingModal(); return; }
   if (e.target.id === 'impBtn') doImport();
+  if (e.target.id === 'refreshLiveBtn') { await fetchLiveData(); }
   if (e.target.id === 'clearBtn' && confirm('Clear all imported data from this browser?')) {
-    imported = { playerGames: [], teamGames: [] }; localStorage.removeItem(LS_KEY); importMsg = '<div class="ok">Imported data cleared.</div>'; render();
+    imported = { playerGames: [], teamGames: [] };
+    localStorage.removeItem(LS_KEY);
+    importMsg = '<div class="ok">Imported data cleared.</div>';
+    render();
   }
 });
+
+const modalBody = document.getElementById('modalBody');
+modalBody.addEventListener('change', (e) => {
+  if (!ui.modalPlayer) return;
+  if (e.target.id === 'mMarket') { ui.modalMarket = e.target.value; ui.modalThreshold = THRESHOLDS[ui.modalMarket][0]; }
+  else if (e.target.id === 'mThresh') ui.modalThreshold = Number(e.target.value) || 0;
+  else if (e.target.id === 'mDir') ui.modalDir = e.target.value;
+  else if (e.target.id === 'mWin') ui.modalWindow = parseWin(e.target.value);
+  else return;
+  renderPlayerModal();
+});
+
+modalBody.addEventListener('click', async (e) => {
+  if (e.target.id === 'mFavBtn' && ui.modalPlayer) {
+    await auth.toggleFavorite(ui.modalPlayer);
+    renderPlayerModal();
+    render();
+  } else if (e.target.id === 'closePricingBtn') {
+    closeModal();
+  } else if (e.target.id === 'demoProBtn') {
+    auth.setDemoPro(!auth.isPro());
+    closeModal();
+    render();
+  } else if (e.target.id === 'checkoutBtn') {
+    try {
+      if (auth.isPro() && auth.profile?.stripe_customer_id) await auth.openPortal();
+      else await auth.startCheckout();
+    } catch (err) {
+      alert(err.message);
+    }
+  } else if (e.target.id === 'portalBtn') {
+    try { await auth.openPortal(); } catch (err) { alert(err.message); }
+  } else if (e.target.id === 'signOutBtn') {
+    await auth.signOut();
+    closeModal();
+    render();
+  } else if (e.target.id === 'doSignIn' || e.target.id === 'doSignUp') {
+    const email = document.getElementById('authEmail').value.trim();
+    const pass = document.getElementById('authPass').value;
+    const msg = document.getElementById('authMsg');
+    try {
+      if (e.target.id === 'doSignIn') await auth.signIn(email, pass);
+      else await auth.signUp(email, pass);
+      closeModal();
+      render();
+    } catch (err) {
+      msg.textContent = err.message;
+      msg.className = 'errors';
+    }
+  }
+});
+
+// Init
 render();
+auth.init().then(() => fetchLiveData());

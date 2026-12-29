@@ -1,13 +1,25 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { THRESHOLDS, appearances, windowGames, hitRate, formatRate, sampleLabel,
-  playerRows, teamRows, parseCSV, consistency } from "../js/engine.js";
+import {
+  THRESHOLDS, appearances, windowGames, hitRate, formatRate, sampleLabel,
+  playerRows, teamRows, parseCSV, consistency, statValue, filterGames,
+  opponentDefenseRanks, currentStreak, heatTier
+} from "../js/engine.js";
 import { SEED } from "../js/data.js";
 
-const g = (player, date, o = {}) => ({ player, team: "T", date, opponent: "X", ha: "H", minutes: 30,
-  pts: null, fg3m: null, fg3a: null, reb: null, ast: null, dnp: false, notes: "", verified: true, source: "s", ...o });
+const g = (player, date, o = {}) => ({
+  player, team: "T", date, opponent: "X", ha: "H", minutes: 30,
+  pts: null, fg3m: null, fg3a: null, reb: null, ast: null,
+  dnp: false, notes: "", verified: true, source: "s", ...o
+});
 
-test("thresholds", () => assert.deepEqual(THRESHOLDS.team, [110, 115, 120, 125]));
+test("thresholds", () => {
+  assert.deepEqual(THRESHOLDS.team, [110, 115, 120, 125]);
+  assert.deepEqual(THRESHOLDS.pra, [20, 25, 30, 35, 40]);
+  assert.deepEqual(THRESHOLDS.pr, [15, 20, 25, 30]);
+  assert.deepEqual(THRESHOLDS.pa, [15, 20, 25, 30]);
+  assert.deepEqual(THRESHOLDS.ra, [8, 10, 12, 15]);
+});
 
 test("hit-rate math", () => {
   const list = [10, 5, 8, 4].map((reb, i) => g("A", `2026-11-0${i + 1}`, { reb }));
@@ -18,6 +30,28 @@ test("hit-rate math", () => {
 test("null exclusion", () => {
   const list = [g("A", "2026-11-01", { reb: 10 }), g("A", "2026-11-02", { reb: null })];
   assert.equal(hitRate(list, "reb", 5).n, 1);
+});
+
+test("combo markets and partial-null exclusion", () => {
+  const gFull = g("A", "2026-11-01", { pts: 22, reb: 8, ast: 6 });
+  const gPartial = g("A", "2026-11-02", { pts: 25, reb: 10, ast: null });
+  assert.equal(statValue(gFull, "pra"), 36);
+  assert.equal(statValue(gFull, "pr"), 30);
+  assert.equal(statValue(gFull, "pa"), 28);
+  assert.equal(statValue(gFull, "ra"), 14);
+  assert.equal(statValue(gPartial, "pra"), null);
+  assert.equal(statValue(gPartial, "pr"), 35);
+  assert.equal(statValue(gPartial, "pa"), null);
+  assert.equal(statValue(gPartial, "ra"), null);
+  const r = hitRate([gFull, gPartial], "pra", 30);
+  assert.deepEqual(r, { hits: 1, n: 1, pct: 100 });
+});
+
+test("over/under with .5 prop lines", () => {
+  const list = [25, 24, 30, 18].map((pts, i) => g("A", `2026-11-0${i + 1}`, { pts }));
+  assert.deepEqual(hitRate(list, "pts", 24.5, "over"), { hits: 2, n: 4, pct: 50 });
+  assert.deepEqual(hitRate(list, "pts", 24.5, "under"), { hits: 2, n: 4, pct: 50 });
+  assert.deepEqual(hitRate(list, "pts", 24, "under"), { hits: 2, n: 4, pct: 50 });
 });
 
 test("DNP exclusion + newest first", () => {
@@ -36,6 +70,32 @@ test("windows smaller than requested", () => {
   assert.equal(rows[0].rates.reb_8.n, 7);
 });
 
+test("filterGames home/away & h2h", () => {
+  const games = [
+    g("A", "2026-11-01", { ha: "H", opponent: "BOS", pts: 25 }),
+    g("A", "2026-11-02", { ha: "A", opponent: "BOS", pts: 15 }),
+    g("A", "2026-11-03", { ha: "H", opponent: "NYK", pts: 30 }),
+  ];
+  assert.equal(filterGames(games, { ha: "H" }).length, 2);
+  assert.equal(filterGames(games, { opponent: "bos" }).length, 2);
+  assert.equal(filterGames(games, { ha: "A", opponent: "BOS" }).length, 1);
+});
+
+test("currentStreak and heatTier", () => {
+  const apps = [
+    g("A", "2026-11-04", { pts: 25 }),
+    g("A", "2026-11-03", { pts: 22 }),
+    g("A", "2026-11-02", { pts: 18 }),
+    g("A", "2026-11-01", { pts: 30 }),
+  ];
+  assert.equal(currentStreak(apps, "pts", 20, "over"), 2);
+  assert.equal(currentStreak(apps, "pts", 24.5, "under"), 0);
+  assert.equal(heatTier(80), "hot");
+  assert.equal(heatTier(60), "warm");
+  assert.equal(heatTier(40), "cold");
+  assert.equal(heatTier(null), "none");
+});
+
 test("formatRate", () => {
   assert.equal(formatRate({ hits: 8, n: 10, pct: 80 }), "8/10 (80%)");
   assert.equal(formatRate({ hits: 2, n: 3, pct: 66.67 }), "2/3 (67%)");
@@ -43,8 +103,11 @@ test("formatRate", () => {
 });
 
 test("sampleLabel boundaries", () => {
-  const exp = [[0, "No sample"], [1, "Very small sample"], [4, "Very small sample"], [5, "Early sample"], [9, "Early sample"],
-    [10, "Developing sample"], [19, "Developing sample"], [20, "Larger sample"]];
+  const exp = [
+    [0, "No sample"], [1, "Very small sample"], [4, "Very small sample"],
+    [5, "Early sample"], [9, "Early sample"], [10, "Developing sample"],
+    [19, "Developing sample"], [20, "Larger sample"]
+  ];
   for (const [n, l] of exp) assert.equal(sampleLabel(n), l);
 });
 
@@ -66,20 +129,27 @@ test("CSV parse + errors", () => {
   assert.equal(t.records[0].oppPts, 100);
 });
 
-test("team rows", () => {
-  const tg = [["A", 120], ["A", 110], ["A", 125], ["B", 100], ["B", 116]].map(([team, pts], i) =>
-    ({ team, date: `2026-11-0${i + 1}`, opponent: "X", ha: "H", pts, oppPts: 100, verified: true, source: "s" }));
+test("team rows and opponentDefenseRanks", () => {
+  const tg = [["A", 120, 112], ["A", 110, 108], ["A", 125, 110], ["B", 100, 95], ["B", 116, 101]].map(([team, pts, oppPts], i) =>
+    ({ team, date: `2026-11-0${i + 1}`, opponent: "X", ha: "H", pts, oppPts, verified: true, source: "s" }));
   const rows = teamRows(tg, "season");
   assert.equal(rows[0].team, "A");
   assert.equal(rows[0].gp, 3);
   assert.equal(formatRate(rows[0].rates[115]), "2/3 (67%)");
   assert.equal(rows[1].ppg, 108);
-  assert.equal(teamRows(tg, 5)[0].rates[110].n, 3);
+  assert.equal(rows[1].oppPpg, 98);
+  assert.equal(rows[1].defRank, 1);
+  assert.equal(rows[0].defRank, 2);
+  const ranks = opponentDefenseRanks(tg);
+  assert.equal(ranks.B.rank, 1);
+  assert.equal(ranks.A.rank, 2);
 });
 
 test("consistency", () => {
-  const games = [...Array.from({ length: 10 }, (_, i) => g("A", `2026-10-${10 + i}`, { reb: 10 })),
-    ...Array.from({ length: 4 }, (_, i) => g("B", `2026-10-${10 + i}`, { reb: 10 }))];
+  const games = [
+    ...Array.from({ length: 10 }, (_, i) => g("A", `2026-10-${10 + i}`, { reb: 10 })),
+    ...Array.from({ length: 4 }, (_, i) => g("B", `2026-10-${10 + i}`, { reb: 10 }))
+  ];
   const c = consistency(games, "reb", 8);
   assert.deepEqual(c.map((x) => x.player), ["A"]);
 });

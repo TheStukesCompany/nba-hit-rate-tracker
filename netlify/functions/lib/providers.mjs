@@ -1,0 +1,308 @@
+const BDL_BASE = "https://api.balldontlie.io/v1";
+const ODDS_BASE = "https://api.the-odds-api.com/v4/sports/basketball_nba";
+const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
+
+function isoDateOffset(daysOffset = 0) {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() + daysOffset);
+  return d.toISOString().slice(0, 10);
+}
+
+function espnDate(iso) {
+  return iso.replaceAll("-", "");
+}
+
+function parseMinutes(val) {
+  if (val == null || val === "" || val === "--") return null;
+  if (typeof val === "number") return Number.isFinite(val) ? val : null;
+  const s = String(val).trim();
+  if (s.includes(":")) {
+    const [m, sec] = s.split(":").map(Number);
+    return Number.isFinite(m) && Number.isFinite(sec) ? Number((m + sec / 60).toFixed(1)) : null;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseIntOrNull(val) {
+  if (val == null || val === "" || val === "--") return null;
+  const n = Number.parseInt(val, 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseMadeAttempted(val) {
+  if (!val || !String(val).includes("-")) return [null, null];
+  const [m, a] = String(val).split("-").map((x) => Number.parseInt(x, 10));
+  return [Number.isFinite(m) ? m : null, Number.isFinite(a) ? a : null];
+}
+
+export async function fetchBallDontLie(apiKey, daysBack = 14) {
+  if (!apiKey) return { playerGames: [], teamGames: [], errors: ["BALLDONTLIE_API_KEY not set"] };
+  const headers = { Authorization: apiKey };
+  const start = isoDateOffset(-daysBack);
+  const end = isoDateOffset(0);
+  const playerGames = [];
+  const teamGames = [];
+  const errors = [];
+
+  try {
+    let cursor = null;
+    for (let page = 0; page < 8; page++) {
+      const url = new URL(`${BDL_BASE}/stats`);
+      url.searchParams.set("start_date", start);
+      url.searchParams.set("end_date", end);
+      url.searchParams.set("per_page", "100");
+      if (cursor) url.searchParams.set("cursor", String(cursor));
+
+      const res = await fetch(url, { headers });
+      if (!res.ok) {
+        errors.push(`BALLDONTLIE stats HTTP ${res.status}`);
+        break;
+      }
+      const json = await res.json();
+      for (const row of json.data || []) {
+        const g = row.game;
+        const p = row.player;
+        const t = row.team;
+        if (!g || !p || !t || g.status !== "Final") continue;
+        const date = String(g.date || "").slice(0, 10);
+        const isHome = g.home_team_id === t.id;
+        const oppTeam = isHome ? g.visitor_team?.abbreviation : g.home_team?.abbreviation;
+        const min = parseMinutes(row.min);
+        const dnp = min === null || min === 0;
+        playerGames.push({
+          player: `${p.first_name} ${p.last_name}`.trim(),
+          team: t.abbreviation || "",
+          date,
+          opponent: oppTeam || "",
+          ha: isHome ? "H" : "A",
+          minutes: min,
+          pts: dnp ? null : parseIntOrNull(row.pts),
+          fg3m: dnp ? null : parseIntOrNull(row.fg3m),
+          fg3a: dnp ? null : parseIntOrNull(row.fg3a),
+          reb: dnp ? null : parseIntOrNull(row.reb),
+          ast: dnp ? null : parseIntOrNull(row.ast),
+          dnp,
+          notes: dnp ? "DNP" : "",
+          verified: true,
+          source: "BALLDONTLIE",
+        });
+      }
+      cursor = json.meta?.next_cursor;
+      if (!cursor) break;
+    }
+
+    const gUrl = new URL(`${BDL_BASE}/games`);
+    gUrl.searchParams.set("start_date", start);
+    gUrl.searchParams.set("end_date", end);
+    gUrl.searchParams.set("per_page", "100");
+    const gRes = await fetch(gUrl, { headers });
+    if (gRes.ok) {
+      const gJson = await gRes.json();
+      for (const g of gJson.data || []) {
+        if (g.status !== "Final") continue;
+        const date = String(g.date || "").slice(0, 10);
+        const home = g.home_team?.abbreviation;
+        const away = g.visitor_team?.abbreviation;
+        if (home && Number.isFinite(g.home_team_score) && Number.isFinite(g.visitor_team_score)) {
+          teamGames.push({
+            team: home, date, opponent: away || "", ha: "H",
+            pts: g.home_team_score, oppPts: g.visitor_team_score,
+            verified: true, source: "BALLDONTLIE",
+          });
+          teamGames.push({
+            team: away || "", date, opponent: home, ha: "A",
+            pts: g.visitor_team_score, oppPts: g.home_team_score,
+            verified: true, source: "BALLDONTLIE",
+          });
+        }
+      }
+    }
+  } catch (err) {
+    errors.push(`BALLDONTLIE error: ${err.message}`);
+  }
+  return { playerGames, teamGames, errors };
+}
+
+const ODDS_MARKET_MAP = {
+  player_points: "pts",
+  player_rebounds: "reb",
+  player_assists: "ast",
+  player_threes: "fg3m",
+  player_points_rebounds_assists: "pra",
+  player_points_rebounds: "pr",
+  player_points_assists: "pa",
+  player_rebounds_assists: "ra",
+};
+
+export async function fetchOddsApi(apiKey) {
+  if (!apiKey) return { slate: [], errors: ["ODDS_API_KEY not set"] };
+  const slate = [];
+  const errors = [];
+  try {
+    const evRes = await fetch(`${ODDS_BASE}/events?apiKey=${encodeURIComponent(apiKey)}`);
+    if (!evRes.ok) return { slate, errors: [`Odds API events HTTP ${evRes.status}`] };
+    const events = await evRes.json();
+    const today = isoDateOffset(0);
+    const markets = Object.keys(ODDS_MARKET_MAP).join(",");
+
+    for (const ev of (events || []).slice(0, 12)) {
+      const url = `${ODDS_BASE}/events/${ev.id}/odds?apiKey=${encodeURIComponent(apiKey)}&regions=us&markets=${markets}&oddsFormat=american`;
+      const oRes = await fetch(url);
+      if (!oRes.ok) continue;
+      const oJson = await oRes.json();
+      const book = (oJson.bookmakers || [])[0];
+      if (!book) continue;
+      const gameLabel = `${ev.away_team} @ ${ev.home_team}`;
+      const tipOff = ev.commence_time || "";
+
+      for (const m of book.markets || []) {
+        const marketKey = ODDS_MARKET_MAP[m.key];
+        if (!marketKey) continue;
+        const byPlayer = new Map();
+        for (const out of m.outcomes || []) {
+          const player = out.description;
+          if (!player) continue;
+          const entry = byPlayer.get(player) || {
+            gameDate: today, game: gameLabel, tipOff, player,
+            team: "", opponent: "", ha: "", market: marketKey,
+            line: out.point, bookmaker: book.title || book.key,
+            overOdds: null, underOdds: null, status: "available",
+            notes: "", source: "The Odds API",
+          };
+          if (out.name === "Over") entry.overOdds = out.price;
+          if (out.name === "Under") entry.underOdds = out.price;
+          byPlayer.set(player, entry);
+        }
+        for (const entry of byPlayer.values()) slate.push(entry);
+      }
+    }
+  } catch (err) {
+    errors.push(`Odds API error: ${err.message}`);
+  }
+  return { slate, errors };
+}
+
+export async function fetchEspnFallback(daysBack = 4) {
+  const playerGames = [];
+  const teamGames = [];
+  const slate = [];
+  const errors = [];
+
+  try {
+    const dates = [];
+    for (let i = 0; i <= daysBack; i++) dates.push(isoDateOffset(-i));
+
+    const scoreboards = await Promise.all(
+      dates.map(async (iso) => {
+        const res = await fetch(`${ESPN_BASE}/scoreboard?dates=${espnDate(iso)}`);
+        if (!res.ok) return { iso, events: [] };
+        const json = await res.json();
+        return { iso, events: json.events || [] };
+      })
+    );
+
+    const completedEvents = [];
+    for (const { iso, events } of scoreboards) {
+      for (const ev of events) {
+        const comp = ev.competitions?.[0];
+        if (!comp) continue;
+        const completed = Boolean(comp.status?.type?.completed);
+        const home = comp.competitors?.find((c) => c.homeAway === "home");
+        const away = comp.competitors?.find((c) => c.homeAway === "away");
+        if (!home || !away) continue;
+
+        const homeAbbr = home.team?.abbreviation || "";
+        const awayAbbr = away.team?.abbreviation || "";
+
+        if (completed) {
+          const homePts = parseIntOrNull(home.score);
+          const awayPts = parseIntOrNull(away.score);
+          if (homePts !== null && awayPts !== null) {
+            teamGames.push({
+              team: homeAbbr, date: iso, opponent: awayAbbr, ha: "H",
+              pts: homePts, oppPts: awayPts, verified: true, source: "ESPN Public Feed",
+            });
+            teamGames.push({
+              team: awayAbbr, date: iso, opponent: homeAbbr, ha: "A",
+              pts: awayPts, oppPts: homePts, verified: true, source: "ESPN Public Feed",
+            });
+          }
+          completedEvents.push({ id: ev.id, iso, homeAbbr, awayAbbr });
+        } else if (iso === dates[0]) {
+          const gameLabel = `${awayAbbr} @ ${homeAbbr}`;
+          const tipOff = comp.status?.type?.shortDetail || ev.date || "";
+          for (const teamSide of [away, home]) {
+            const abbr = teamSide.team?.abbreviation || "";
+            const opp = abbr === homeAbbr ? awayAbbr : homeAbbr;
+            const ha = abbr === homeAbbr ? "H" : "A";
+            for (const leader of teamSide.leaders || []) {
+              const athlete = leader.leaders?.[0]?.athlete;
+              if (!athlete?.displayName) continue;
+              slate.push({
+                gameDate: iso, game: gameLabel, tipOff,
+                player: athlete.displayName, team: abbr, opponent: opp, ha,
+                market: leader.name === "rebounds" ? "reb" : leader.name === "assists" ? "ast" : "pts",
+                line: null, bookmaker: "", overOdds: null, underOdds: null,
+                status: "available", notes: "No sportsbook line loaded; using standard threshold.",
+                source: "ESPN Public Feed",
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // Fetch box scores for up to 16 most recent completed games to keep response fast
+    await Promise.all(
+      completedEvents.slice(0, 16).map(async ({ id, iso, homeAbbr, awayAbbr }) => {
+        try {
+          const res = await fetch(`${ESPN_BASE}/summary?event=${encodeURIComponent(id)}`);
+          if (!res.ok) return;
+          const sum = await res.json();
+          for (const teamBox of sum.boxscore?.players || []) {
+            const abbr = teamBox.team?.abbreviation || "";
+            const opp = abbr === homeAbbr ? awayAbbr : homeAbbr;
+            const ha = abbr === homeAbbr ? "H" : "A";
+            const statBlock = teamBox.statistics?.[0];
+            if (!statBlock) continue;
+            const names = statBlock.names || [];
+            const idx = {
+              min: names.indexOf("MIN"),
+              pts: names.indexOf("PTS"),
+              fg3: names.indexOf("3PT"),
+              reb: names.indexOf("REB"),
+              ast: names.indexOf("AST"),
+            };
+            for (const ath of statBlock.athletes || []) {
+              const name = ath.athlete?.displayName;
+              if (!name) continue;
+              const stats = ath.stats || [];
+              const dnp = Boolean(ath.didNotPlay) || !stats.length;
+              const [fg3m, fg3a] = idx.fg3 >= 0 ? parseMadeAttempted(stats[idx.fg3]) : [null, null];
+              playerGames.push({
+                player: name, team: abbr, date: iso, opponent: opp, ha,
+                minutes: dnp || idx.min < 0 ? null : parseMinutes(stats[idx.min]),
+                pts: dnp || idx.pts < 0 ? null : parseIntOrNull(stats[idx.pts]),
+                fg3m: dnp ? null : fg3m,
+                fg3a: dnp ? null : fg3a,
+                reb: dnp || idx.reb < 0 ? null : parseIntOrNull(stats[idx.reb]),
+                ast: dnp || idx.ast < 0 ? null : parseIntOrNull(stats[idx.ast]),
+                dnp,
+                notes: ath.reason || (dnp ? "DNP" : ""),
+                verified: true,
+                source: "ESPN Public Feed",
+              });
+            }
+          }
+        } catch {
+          // Skip individual failed boxscore without breaking whole feed
+        }
+      })
+    );
+  } catch (err) {
+    errors.push(`ESPN feed error: ${err.message}`);
+  }
+
+  return { playerGames, teamGames, slate, errors };
+}
