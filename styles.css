@@ -1,0 +1,17 @@
+:root{--bg:#0f1115;--panel:#181b22;--line:#2a2f3a;--text:#e6e8ec;--muted:#9aa3b2;--acc:#4f8cff;--warn:#f0b429;--bad:#ef5350;--ok:#4caf50}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,sans-serif}
+header{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);padding:10px 16px;z-index:2}
+h1{margin:0 0 6px;font-size:18px}.disclaimer{font-size:12px;color:var(--warn);margin-bottom:8px}
+nav{display:flex;flex-wrap:wrap;gap:4px}nav button{background:none;border:1px solid var(--line);color:var(--muted);padding:6px 10px;border-radius:6px;cursor:pointer}
+nav button.active{background:var(--acc);color:#fff;border-color:var(--acc)}
+main{padding:16px}.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+select,input,textarea,button.btn{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+button.btn{cursor:pointer}button.btn.danger{border-color:var(--bad);color:var(--bad)}textarea{width:100%;min-height:160px;font-family:ui-monospace,monospace}
+.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px}table{border-collapse:collapse;width:100%;white-space:nowrap}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}th{background:var(--panel);color:var(--muted);font-weight:600;position:sticky;top:0}
+td.num{text-align:right;font-variant-numeric:tabular-nums}.empty{color:var(--muted);padding:24px;text-align:center;border:1px dashed var(--line);border-radius:8px}
+.badge{display:inline-block;font-size:11px;padding:1px 6px;border-radius:10px;margin-left:6px;border:1px solid}
+.badge.unv{color:var(--warn);border-color:var(--warn)}.badge.questionable,.badge.doubtful{color:var(--warn);border-color:var(--warn)}.badge.out{color:var(--bad);border-color:var(--bad)}
+.badge.available,.badge.probable{color:var(--ok);border-color:var(--ok)}tr.flag td{background:rgba(240,180,41,.06)}tr.out td{background:rgba(239,83,80,.08)}
+.muted{color:var(--muted);font-size:12px}.errors{color:var(--bad);font-size:12px;white-space:pre-wrap}.ok{color:var(--ok)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px}
