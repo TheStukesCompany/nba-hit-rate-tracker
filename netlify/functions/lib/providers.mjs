@@ -4,6 +4,12 @@ const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 
 export const DECADE_SEASONS = ["2026-27", "2025-26", "2024-25", "2023-24"];
 
+const ESPN_ABBR_MAP = { GS: "GSW", NO: "NOP", NY: "NYK", SA: "SAS", UTAH: "UTA", WSH: "WAS" };
+const normAbbr = (a) => {
+  const up = String(a || "").trim().toUpperCase();
+  return ESPN_ABBR_MAP[up] || up;
+};
+
 export function seasonStartYear(seasonStr) {
   const m = /^(\d{4})-\d{2}$/.exec(String(seasonStr || "").trim());
   return m ? Number(m[1]) : null;
@@ -207,7 +213,7 @@ export async function fetchOddsApi(apiKey) {
   return { slate, errors };
 }
 
-export async function fetchEspnFallback(daysBack = 4) {
+export async function fetchEspnFallback(daysBack = 10) {
   const playerGames = [];
   const teamGames = [];
   const slate = [];
@@ -236,8 +242,8 @@ export async function fetchEspnFallback(daysBack = 4) {
         const away = comp.competitors?.find((c) => c.homeAway === "away");
         if (!home || !away) continue;
 
-        const homeAbbr = home.team?.abbreviation || "";
-        const awayAbbr = away.team?.abbreviation || "";
+        const homeAbbr = normAbbr(home.team?.abbreviation);
+        const awayAbbr = normAbbr(away.team?.abbreviation);
 
         if (completed) {
           const homePts = parseIntOrNull(home.score);
@@ -259,7 +265,7 @@ export async function fetchEspnFallback(daysBack = 4) {
           const gameLabel = `${awayAbbr} @ ${homeAbbr}`;
           const tipOff = comp.status?.type?.shortDetail || ev.date || "";
           for (const teamSide of [away, home]) {
-            const abbr = teamSide.team?.abbreviation || "";
+            const abbr = normAbbr(teamSide.team?.abbreviation);
             const opp = abbr === homeAbbr ? awayAbbr : homeAbbr;
             const ha = abbr === homeAbbr ? "H" : "A";
             for (const leader of teamSide.leaders || []) {
@@ -279,15 +285,15 @@ export async function fetchEspnFallback(daysBack = 4) {
       }
     }
 
-    // Fetch box scores for up to 16 most recent completed games to keep response fast
+    // Fetch box scores for up to 40 most recent completed games
     await Promise.all(
-      completedEvents.slice(0, 16).map(async ({ id, iso, homeAbbr, awayAbbr }) => {
+      completedEvents.slice(0, 40).map(async ({ id, iso, homeAbbr, awayAbbr }) => {
         try {
           const res = await fetch(`${ESPN_BASE}/summary?event=${encodeURIComponent(id)}`);
           if (!res.ok) return;
           const sum = await res.json();
           for (const teamBox of sum.boxscore?.players || []) {
-            const abbr = teamBox.team?.abbreviation || "";
+            const abbr = normAbbr(teamBox.team?.abbreviation);
             const opp = abbr === homeAbbr ? awayAbbr : homeAbbr;
             const ha = abbr === homeAbbr ? "H" : "A";
             const statBlock = teamBox.statistics?.[0];
@@ -456,8 +462,8 @@ export async function fetchEspnSeasonSample(seasonStr) {
         const home = comp.competitors?.find((c) => c.homeAway === "home");
         const away = comp.competitors?.find((c) => c.homeAway === "away");
         if (!home || !away) continue;
-        const homeAbbr = home.team?.abbreviation || "";
-        const awayAbbr = away.team?.abbreviation || "";
+        const homeAbbr = normAbbr(home.team?.abbreviation);
+        const awayAbbr = normAbbr(away.team?.abbreviation);
         const homePts = parseIntOrNull(home.score);
         const awayPts = parseIntOrNull(away.score);
         if (homePts !== null && awayPts !== null) {

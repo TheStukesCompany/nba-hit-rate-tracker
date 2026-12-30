@@ -72,10 +72,10 @@ const ui = {
   favOnly: false,
   player: '',
   teamWindow: 'season',
-  cMarket: 'reb',
-  cT: 8,
+  cMarket: 'pts',
+  cT: 20,
   cDir: 'over',
-  cMin: 5,
+  cMin: 2,
   cWindow: 5,
   sMarket: 'pts',
   sT: 20,
@@ -90,6 +90,7 @@ const ui = {
   slip: [],
   selectedTeam: '',
   rostersCache: {},
+  rosterStatus: '',
   modalPlayer: null,
   modalMarket: 'pts',
   modalThreshold: 20,
@@ -518,6 +519,7 @@ function viewCons(s) {
   const windowed = players.flatMap((p) => windowGames(appearances(seasonGames, p), ui.cWindow));
   const list = consistency(windowed, m, ui.cT, ui.cMin, ui.cDir);
 
+  const maxSample = players.reduce((mx, p) => Math.max(mx, appearances(seasonGames, p).length), 0);
   const body = list.length ? `
     <div class="tablewrap"><table><thead><tr><th>#</th><th>Player</th><th>${SHORT_MARKETS[m]} ${ui.cDir === 'under' ? '≤' : '≥'} ${ui.cT}</th><th>Sample</th></tr></thead><tbody>
       ${list.map((r, i) => `<tr>
@@ -527,7 +529,7 @@ function viewCons(s) {
         <td class="muted">${sampleLabel(r.rate.n)}</td>
       </tr>`).join('')}
     </tbody></table></div>`
-    : empty(`No players have at least ${ui.cMin} eligible games for this market. Data unavailable at this sample size.`);
+    : empty(`No players have at least ${ui.cMin} eligible games for this market (max loaded per player: ${maxSample}). Lower Min sample or click Refresh Live Data.`);
 
   return `
     <div class="controls">
@@ -540,6 +542,7 @@ function viewCons(s) {
       </select>
       ${winSelect('cWin', ui.cWindow)}
       <label class="muted">Min sample <input id="cMin" type="number" min="1" value="${ui.cMin}" style="width:70px"></label>
+      <button class="btn" id="refreshLiveBtn">Refresh Live Data</button>
     </div>${body}`;
 }
 
@@ -854,6 +857,7 @@ function viewRosters(s) {
       <div class="controls">
         <button class="btn" id="backTeamsBtn">&larr; All 30 NBA Teams</button>
         <button class="btn btn-primary" id="loadTeamRosterBtn" data-team="${esc(team.abbr)}">Load Live Roster</button>
+        ${ui.rosterStatus ? `<span class="muted">${esc(ui.rosterStatus)}</span>` : ''}
       </div>
       <div class="card">
         <h2 style="margin:0 0 4px">${esc(team.name)} (${esc(team.abbr)})</h2>
@@ -1037,27 +1041,46 @@ view.addEventListener('click', async (e) => {
   const openTeam = e.target.closest('[data-open-team]');
   if (openTeam) {
     ui.selectedTeam = openTeam.dataset.openTeam;
+    ui.rosterStatus = ui.rostersCache[ui.selectedTeam] ? '' : 'Loading live roster…';
     render();
     if (!ui.rostersCache[ui.selectedTeam]) {
       fetch(`/api/rosters?team=${encodeURIComponent(ui.selectedTeam)}`)
-        .then((r) => r.ok ? r.json() : null)
+        .then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
         .then((j) => {
-          if (j?.rosters?.[ui.selectedTeam]) {
-            ui.rostersCache[ui.selectedTeam] = j.rosters[ui.selectedTeam];
-            render();
+          const list = j?.rosters?.[ui.selectedTeam];
+          if (Array.isArray(list) && list.length) {
+            ui.rostersCache[ui.selectedTeam] = list;
+            ui.rosterStatus = `Loaded ${list.length} players.`;
+          } else {
+            ui.rosterStatus = j?.error ? `Roster error: ${j.error}` : 'No roster returned from live feed.';
           }
-        }).catch(() => {});
+          render();
+        }).catch((err) => {
+          ui.rosterStatus = `Roster fetch failed: ${err.message}`;
+          render();
+        });
     }
     return;
   }
-  if (e.target.id === 'backTeamsBtn') { ui.selectedTeam = ''; render(); return; }
+  if (e.target.id === 'backTeamsBtn') { ui.selectedTeam = ''; ui.rosterStatus = ''; render(); return; }
   if (e.target.id === 'loadTeamRosterBtn') {
     const abbr = e.target.dataset.team;
+    ui.rosterStatus = `Loading live roster for ${abbr}…`;
+    render();
     try {
       const res = await fetch(`/api/rosters?team=${encodeURIComponent(abbr)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
-      if (json?.rosters?.[abbr]) ui.rostersCache[abbr] = json.rosters[abbr];
-    } catch { /* ignore */ }
+      const list = json?.rosters?.[abbr];
+      if (Array.isArray(list) && list.length) {
+        ui.rostersCache[abbr] = list;
+        ui.rosterStatus = `Loaded ${list.length} players.`;
+      } else {
+        ui.rosterStatus = json?.error ? `Roster error: ${json.error}` : 'No roster returned from live feed.';
+      }
+    } catch (err) {
+      ui.rosterStatus = `Roster fetch failed: ${err.message}`;
+    }
     render();
     return;
   }

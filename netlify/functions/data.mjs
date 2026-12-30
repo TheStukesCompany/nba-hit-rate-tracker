@@ -108,7 +108,7 @@ export default async (req) => {
 
   if (!meta.isLive) {
     try {
-      const espn = await fetchEspnFallback(4);
+      const espn = await fetchEspnFallback(10);
       playerGames = espn.playerGames;
       teamGames = espn.teamGames;
       slate = espn.slate;

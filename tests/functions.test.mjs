@@ -5,6 +5,7 @@ import { processStripeEvent } from "../netlify/functions/stripe-webhook.mjs";
 import configHandler from "../netlify/functions/config.mjs";
 import backfillHandler from "../netlify/functions/backfill-season.mjs";
 import { seasonStartYear } from "../netlify/functions/lib/providers.mjs";
+import { normalizeAbbr, parseEspnRoster } from "../netlify/functions/rosters.mjs";
 
 test("checkRateLimit allows up to limit then blocks with retryAfter", () => {
   resetRateLimits();
@@ -106,4 +107,28 @@ test("seasonStartYear and backfill-season validation", async () => {
   });
   const res = await backfillHandler(req);
   assert.equal(res.status, 400);
+});
+
+test("normalizeAbbr and parseEspnRoster handle flat NBA athlete arrays", () => {
+  assert.equal(normalizeAbbr("gs"), "GSW");
+  assert.equal(normalizeAbbr("NY"), "NYK");
+  assert.equal(normalizeAbbr("utah"), "UTA");
+  assert.equal(normalizeAbbr("wsh"), "WAS");
+  assert.equal(normalizeAbbr("BOS"), "BOS");
+
+  const flat = parseEspnRoster({
+    athletes: [
+      { displayName: "Jayson Tatum", jersey: "0", position: { abbreviation: "PF" }, displayHeight: "6' 8\"", displayWeight: "210 lbs", experience: { years: 7 } },
+      { displayName: "Jaylen Brown", jersey: "7", position: { abbreviation: "SG" } },
+    ],
+  });
+  assert.equal(flat.length, 2);
+  assert.equal(flat[0].name, "Jayson Tatum");
+  assert.equal(flat[0].pos, "PF");
+
+  const grouped = parseEspnRoster({
+    athletes: [{ items: [{ displayName: "Stephen Curry", jersey: "30", position: { abbreviation: "PG" } }] }],
+  });
+  assert.equal(grouped.length, 1);
+  assert.equal(grouped[0].name, "Stephen Curry");
 });
