@@ -8,7 +8,7 @@ export class AuthClient {
       supabaseUrl: '',
       supabaseAnonKey: '',
       stripeEnabled: false,
-      proPrice: '$9.99/mo',
+      proPrice: '$1/mo',
       plausibleDomain: '',
       gaMeasurementId: '',
     };

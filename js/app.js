@@ -173,7 +173,7 @@ function renderHeaderStatus() {
   authBtn.textContent = auth.user ? (auth.user.email || 'Account') : 'Sign In';
 
   const upgBtn = document.getElementById('upgradeBtn');
-  upgBtn.textContent = pro ? 'Manage Plan' : `Upgrade Pro · ${auth.config.proPrice || '$9.99/mo'}`;
+  upgBtn.textContent = pro ? 'Manage Plan' : `Upgrade Pro · ${auth.config.proPrice || '$1/mo'}`;
 }
 
 function initAnalytics() {
@@ -744,7 +744,7 @@ function openPricingModal(reason = '') {
       </div>
       <div class="tier-card featured">
         <h3>Pro</h3>
-        <div class="tier-price">${esc(auth.config.proPrice || '$9.99/mo')}</div>
+        <div class="tier-price">${esc(auth.config.proPrice || '$1/mo')}</div>
         <ul>
           <li>All windows (L5, L10, L20, Season)</li>
           <li>Combo markets (PRA, PR, PA, RA)</li>

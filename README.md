@@ -13,7 +13,7 @@
 - **8 Player Markets:** Points, 3PM, Rebounds, Assists, plus combo markets **PRA, PR, PA, RA** (null-safe: combos require all component stats).
 - **Team Scoring & Defense:** All 30 teams tracked at 110+, 115+, 120+, 125+ points, plus PPG, Opp PPG, and Defensive Rank.
 - **Automated Daily Sync:** Netlify Scheduled Function (`0 11 * * *` UTC) pulls completed box scores via **BALLDONTLIE** (or **ESPN Public Feed** fallback) and prop lines via **The Odds API**, upserting into Supabase.
-- **Freemium SaaS Architecture:** Free tier (Last 5 + core markets) and Pro tier (**$9.99/mo** via Stripe Checkout + Billing Portal + webhook) with Demo Pro preview when Stripe keys are not yet configured.
+- **Freemium SaaS Architecture:** Free tier (Last 5 + core markets) and Pro tier (**$1/mo** via Stripe Checkout + Billing Portal + webhook) with Demo Pro preview when Stripe keys are not yet configured.
 
 ---
 
@@ -47,8 +47,8 @@ Set these in Netlify Environment Variables:
 
 *Note: If `BALLDONTLIE_API_KEY` is not set, `/api/data` and `sync-daily` automatically fall back to ESPN's public NBA scoreboard/boxscore feed.*
 
-### 3. Stripe Subscriptions ($9.99/mo Pro)
-1. Create a **Ball Up Top Pro** recurring product at **$9.99/month** in Stripe.
+### 3. Stripe Subscriptions ($1/mo Pro)
+1. Create a **Ball Up Top Pro** recurring product at **$1/month** in Stripe.
 2. Add a Stripe Webhook pointing to `https://<your-domain>/api/stripe-webhook` listening for:
    - `checkout.session.completed`
    - `customer.subscription.updated`
