@@ -61,6 +61,12 @@ Set these in Netlify Environment Variables:
 
 ---
 
+## Credits
+
+Created by **Julius Stukes Jr**, on behalf of **Stukes Advisory Group, LLC** · [thestukescompany.com](https://thestukescompany.com)
+
+---
+
 ## CSV Import Headers
 
 - **Player games:** `player,team,date,opponent,ha,minutes,pts,fg3m,fg3a,reb,ast,dnp,notes,verified,source`
