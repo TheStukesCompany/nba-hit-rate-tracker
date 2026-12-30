@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import {
   THRESHOLDS, DECADE_SEASONS, appearances, windowGames, hitRate, formatRate, sampleLabel,
   playerRows, teamRows, parseCSV, consistency, statValue, filterGames,
-  opponentDefenseRanks, currentStreak, heatTier, inferSeason, filterBySeason, isCrossSeason
+  opponentDefenseRanks, currentStreak, heatTier, inferSeason, filterBySeason, isCrossSeason,
+  stdDev, per36, hotTrends
 } from "../js/engine.js";
 import { SEED } from "../js/data.js";
 
@@ -204,4 +205,34 @@ test("stl, blk, sb (stocks), tov, dd, td props", () => {
   assert.equal(csv.records[0].stl, 2);
   assert.equal(csv.records[0].blk, 1);
   assert.equal(csv.records[0].tov, 3);
+});
+
+test("stdDev, per36, team consistencyRank, and hotTrends", () => {
+  assert.equal(stdDev([100]), null);
+  assert.equal(stdDev([100, 100, 100]), 0);
+  assert.equal(stdDev([100, 120]), 10);
+
+  const games = [
+    g("Jokic", "2026-12-03", { minutes: 36, pts: 30, reb: 12, ast: 10 }),
+    g("Jokic", "2026-12-02", { minutes: 18, pts: 15, reb: 6, ast: 5 }),
+    g("Jokic", "2026-12-01", { minutes: 36, pts: 24, reb: 12, ast: 10 }),
+  ];
+  assert.equal(Math.round(per36(games, "pts") * 10) / 10, 27.6);
+  assert.equal(per36([g("X", "2026-12-01", { minutes: 0, pts: 10 })], "pts"), null);
+
+  const tg = [
+    { team: "BOS", date: "2026-12-01", opponent: "A", ha: "H", pts: 110, oppPts: 100 },
+    { team: "BOS", date: "2026-12-02", opponent: "B", ha: "A", pts: 110, oppPts: 102 },
+    { team: "NYK", date: "2026-12-01", opponent: "A", ha: "H", pts: 100, oppPts: 98 },
+    { team: "NYK", date: "2026-12-02", opponent: "B", ha: "A", pts: 130, oppPts: 110 },
+  ];
+  const tRows = teamRows(tg, "season");
+  const bos = tRows.find((r) => r.team === "BOS");
+  const nyk = tRows.find((r) => r.team === "NYK");
+  assert.equal(bos.ptsStdDev, 0);
+  assert.equal(bos.consistencyRank, 1);
+  assert.equal(nyk.consistencyRank, 2);
+
+  const trends = hotTrends(games, { window: 5, minPct: 60, minN: 3, markets: ["pts"] });
+  assert.ok(trends.some((t) => t.player === "Jokic" && t.threshold === 20));
 });

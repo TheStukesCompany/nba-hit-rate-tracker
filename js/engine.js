@@ -195,10 +195,11 @@ export function opponentDefenseRanks(teamGames) {
 export function teamRows(teamGames, window) {
   const teams = [...new Set(teamGames.map((g) => g.team))];
   const defMap = opponentDefenseRanks(teamGames);
-  return teams.map((team) => {
+  const rows = teams.map((team) => {
     const list = windowGames(teamGames.filter((g) => g.team === team).sort(byDateDesc), window);
     const rates = {};
     for (const T of THRESHOLDS.team) rates[T] = hitRate(list, "pts", T);
+    const ptsVals = list.map((g) => g.pts).filter(isNum);
     return {
       team,
       gp: list.length,
@@ -206,8 +207,59 @@ export function teamRows(teamGames, window) {
       ppg: avg(list, "pts"),
       oppPpg: avg(list, "oppPts"),
       defRank: defMap[team]?.rank ?? null,
+      ptsStdDev: stdDev(ptsVals),
+      consistencyRank: null,
     };
-  }).sort((a, b) => (b.ppg ?? -Infinity) - (a.ppg ?? -Infinity));
+  });
+
+  const withSd = rows.filter((r) => isNum(r.ptsStdDev)).slice().sort((a, b) => a.ptsStdDev - b.ptsStdDev);
+  withSd.forEach((r, idx) => { r.consistencyRank = idx + 1; });
+
+  return rows.sort((a, b) => (b.ppg ?? -Infinity) - (a.ppg ?? -Infinity));
+}
+
+export function stdDev(values) {
+  const nums = (values || []).filter(isNum);
+  if (nums.length < 2) return null;
+  const mean = nums.reduce((a, b) => a + b, 0) / nums.length;
+  const variance = nums.reduce((sum, v) => sum + (v - mean) ** 2, 0) / nums.length;
+  return Math.sqrt(variance);
+}
+
+export function per36(games, stat) {
+  let totalStat = 0, totalMin = 0;
+  for (const g of games || []) {
+    if (!isNum(g.minutes) || g.minutes <= 0) continue;
+    const v = statValue(g, stat);
+    if (!isNum(v)) continue;
+    totalStat += v;
+    totalMin += g.minutes;
+  }
+  return totalMin > 0 ? (totalStat / totalMin) * 36 : null;
+}
+
+export function hotTrends(playerGames, {
+  window = 5,
+  minPct = 70,
+  minN = 3,
+  markets = ["pts", "reb", "ast", "fg3m", "stl", "blk", "pra"],
+} = {}) {
+  const players = [...new Set(playerGames.map((g) => g.player))];
+  const out = [];
+  for (const player of players) {
+    const apps = appearances(playerGames, player);
+    const list = windowGames(apps, window);
+    const team = apps[0]?.team || "";
+    for (const market of markets) {
+      for (const threshold of THRESHOLDS[market] || []) {
+        const rate = hitRate(list, market, threshold, "over");
+        if (rate.n < minN || rate.pct == null || rate.pct < minPct) continue;
+        const streak = currentStreak(apps, market, threshold, "over");
+        out.push({ player, team, market, threshold, rate, streak });
+      }
+    }
+  }
+  return out.sort((a, b) => b.rate.pct - a.rate.pct || b.streak - a.streak || b.rate.n - a.rate.n);
 }
 
 const FIELDS = {

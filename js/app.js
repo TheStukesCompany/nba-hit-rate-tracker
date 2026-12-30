@@ -1,7 +1,7 @@
 import {
   THRESHOLDS, DECADE_SEASONS, appearances, windowGames, hitRate, formatRate, sampleLabel,
   playerRows, teamRows, parseCSV, consistency, filterGames, opponentDefenseRanks,
-  currentStreak, heatTier, statValue, filterBySeason, isCrossSeason
+  currentStreak, heatTier, statValue, filterBySeason, isCrossSeason, per36, hotTrends
 } from './engine.js';
 import { SEED } from './data.js';
 import { renderBarChart } from './charts.js';
@@ -83,6 +83,10 @@ const ui = {
   sHideOut: true,
   sSort: 'l5',
   sSortDir: 'desc',
+  tWindow: 5,
+  tMinPct: 70,
+  tMinN: 3,
+  slip: [],
   modalPlayer: null,
   modalMarket: 'pts',
   modalThreshold: 20,
@@ -92,6 +96,7 @@ const ui = {
 
 const TABS = {
   slate: "Tonight's Slate",
+  trends: 'Hot Trends & Slip',
   master: 'Player Master Table',
   team: 'Team Scoring',
   cons: 'Consistency',
@@ -412,7 +417,7 @@ function viewTeam(s) {
     <div class="tablewrap"><table><thead><tr>
       <th>Rank</th><th>Team</th><th>GP</th><th>Sample</th>
       ${THRESHOLDS.team.map((t) => `<th>${t}+</th>`).join('')}
-      <th>PPG</th><th>Opp PPG</th><th>Def Rank</th>
+      <th>PPG</th><th>Opp PPG</th><th>Def Rank</th><th>Std Dev</th><th>Consistency</th>
     </tr></thead><tbody>
       ${rows.map((r, i) => `<tr>
         <td class="num">${i + 1}</td>
@@ -423,11 +428,80 @@ function viewTeam(s) {
         <td class="num">${fmtNum(r.ppg)}</td>
         <td class="num">${fmtNum(r.oppPpg)}</td>
         <td class="num">${r.defRank ? `#${r.defRank}` : '—'}</td>
+        <td class="num">${fmtNum(r.ptsStdDev)}</td>
+        <td class="num">${r.consistencyRank ? `#${r.consistencyRank}` : '—'}</td>
       </tr>`).join('')}
     </tbody></table></div>`
     : empty('Team scoring data unavailable. Refresh Live Data or import team game CSVs.');
 
-  return `<div class="controls">${seasonSelect('seasonSel', ui.season)}${winSelect('teamWin', ui.teamWindow)}<span class="muted">Hit rates computed from individual final scores, never inferred from PPG. Def Rank #1 = lowest Opp PPG.</span></div>${body}`;
+  return `<div class="controls">${seasonSelect('seasonSel', ui.season)}${winSelect('teamWin', ui.teamWindow)}<span class="muted">Hit rates computed from individual final scores, never inferred from PPG. Def Rank #1 = lowest Opp PPG. Consistency #1 = lowest scoring Std Dev.</span></div>${body}`;
+}
+
+function viewTrends(s) {
+  const seasonGames = filterBySeason(s.playerGames, ui.season);
+  const trends = hotTrends(seasonGames, {
+    window: ui.tWindow,
+    minPct: ui.tMinPct,
+    minN: ui.tMinN,
+  }).slice(0, 60);
+
+  const slipHtml = ui.slip.length ? `
+    <div class="card">
+      <div class="header-top" style="margin-bottom:8px">
+        <strong>Multi-Leg Research Slip (${ui.slip.length})</strong>
+        <button class="btn danger" id="clearSlipBtn">Clear Slip</button>
+      </div>
+      <div class="muted" style="margin-bottom:8px">Historical hit rates for each pinned leg — research indicator only, not betting advice or parlay odds.</div>
+      <div class="tablewrap"><table><thead><tr>
+        <th>Player</th><th>Prop</th><th>Last 5</th><th>Last 10</th><th>Season</th><th></th>
+      </tr></thead><tbody>
+        ${ui.slip.map((leg, idx) => {
+          const apps = appearances(seasonGames, leg.player);
+          const l5 = hitRate(windowGames(apps, 5), leg.market, leg.threshold, 'over');
+          const l10 = hitRate(windowGames(apps, 10), leg.market, leg.threshold, 'over');
+          const sea = hitRate(apps, leg.market, leg.threshold, 'over');
+          return `<tr>
+            <td>${playerButton(leg.player)}</td>
+            <td><strong>${SHORT_MARKETS[leg.market] || leg.market} ${leg.threshold}+</strong></td>
+            ${heatCell(l5)}${heatCell(l10)}${heatCell(sea)}
+            <td><button class="btn" data-rm-slip="${idx}">Remove</button></td>
+          </tr>`;
+        }).join('')}
+      </tbody></table></div>
+    </div>` : `<div class="card muted">Pin any trend below to build a side-by-side Multi-Leg Research Slip.</div>`;
+
+  const body = trends.length ? `
+    <div class="tablewrap"><table><thead><tr>
+      <th>Player</th><th>Team</th><th>Prop</th><th>Hit Rate</th><th>Sample</th><th>Streak</th><th>Slip</th>
+    </tr></thead><tbody>
+      ${trends.map((t) => {
+        const pinned = ui.slip.some((x) => x.player === t.player && x.market === t.market && x.threshold === t.threshold);
+        return `<tr>
+          <td>${playerButton(t.player)}</td>
+          <td>${esc(t.team)}</td>
+          <td><strong>${SHORT_MARKETS[t.market] || t.market} ${t.threshold}+</strong></td>
+          ${heatCell(t.rate)}
+          <td class="muted">${sampleLabel(t.rate.n)}</td>
+          <td class="num">${t.streak > 0 ? badge('streak', `${t.streak}G`) : '—'}</td>
+          <td><button class="btn" data-pin-player="${esc(t.player)}" data-pin-market="${esc(t.market)}" data-pin-t="${t.threshold}" ${pinned ? 'disabled' : ''}>${pinned ? 'Pinned' : '+ Pin'}</button></td>
+        </tr>`;
+      }).join('')}
+    </tbody></table></div>` : empty(`No trends match >= ${ui.tMinPct}% with min ${ui.tMinN} games.`);
+
+  return `
+    <div class="controls">
+      ${seasonSelect('seasonSel', ui.season)}
+      ${winSelect('tWin', ui.tWindow)}
+      <select id="tMinPct">
+        <option value="60" ${ui.tMinPct === 60 ? 'selected' : ''}>Hit Rate &ge; 60%</option>
+        <option value="70" ${ui.tMinPct === 70 ? 'selected' : ''}>Hit Rate &ge; 70%</option>
+        <option value="80" ${ui.tMinPct === 80 ? 'selected' : ''}>Hit Rate &ge; 80%</option>
+        <option value="100" ${ui.tMinPct === 100 ? 'selected' : ''}>100% Only</option>
+      </select>
+      <label class="muted">Min games <input id="tMinN" type="number" min="1" value="${ui.tMinN}" style="width:64px"></label>
+    </div>
+    ${slipHtml}
+    ${body}`;
 }
 
 function viewCons(s) {
@@ -562,6 +636,11 @@ function viewDQ(s) {
       <li>${s.playerGames.length} player game rows (${unv} unverified), ${s.teamGames.length} team game rows, ${s.slate.length} slate rows.</li>
       <li>${nullPts} appearance rows have no points recorded; those games are excluded from points denominators.</li>
     </ul></div>
+    <div class="card"><h3>External Research References</h3><ul>
+      <li><a href="https://dknetwork.draftkings.com/nba-player-prop-trends-tracker-free-parlay-builder-betting-tool/" target="_blank" rel="noopener noreferrer" style="color:var(--acc)">DraftKings NBA Player Prop Trends Tracker</a> — external prop trend cross-check</li>
+      <li><a href="https://www.teamrankings.com/nba/ranking/consistency-by-other" target="_blank" rel="noopener noreferrer" style="color:var(--acc)">TeamRankings NBA Consistency Rankings</a> — external team variance reference</li>
+      <li><a href="https://databallr.com/" target="_blank" rel="noopener noreferrer" style="color:var(--acc)">Databallr</a> — external NBA splits &amp; advanced player profiles</li>
+    </ul></div>
     <div class="card"><h3>Data integrity rules</h3><ul>
       <li>Every rate is shown as hits/opportunities (pct). A percentage is never shown alone.</li>
       <li>DNPs and games not appeared in are not appearances. Combo stats (PRA/PR/PA/RA) require all component stats to be present.</li>
@@ -599,6 +678,11 @@ function renderPlayerModal() {
   const opp = latest?.opponent;
   const h2h = opp ? hitRate(filterGames(allApps, { opponent: opp }), m, T, dir) : null;
   const isFav = auth.favorites.has(player);
+  const minVals = wList.map((g) => g.minutes).filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const avgMin = minVals.length ? minVals.reduce((a, b) => a + b, 0) / minVals.length : null;
+  const p36Pts = per36(wList, 'pts');
+  const p36Reb = per36(wList, 'reb');
+  const p36Ast = per36(wList, 'ast');
 
   const html = `
     <div class="controls">
@@ -619,6 +703,8 @@ function renderPlayerModal() {
       <div class="stat-box"><div class="lbl">Away Split (Season)</div><div class="val">${formatRate(away)}</div></div>
       <div class="stat-box"><div class="lbl">Active Streak</div><div class="val">${streak}G</div></div>
       ${opp ? `<div class="stat-box"><div class="lbl">H2H vs ${esc(opp)}</div><div class="val">${formatRate(h2h)}</div></div>` : ''}
+      <div class="stat-box"><div class="lbl">Avg Min (Window)</div><div class="val">${fmtNum(avgMin)}</div></div>
+      <div class="stat-box"><div class="lbl">Per-36 (P / R / A)</div><div class="val">${fmtNum(p36Pts)} / ${fmtNum(p36Reb)} / ${fmtNum(p36Ast)}</div></div>
     </div>
 
     ${renderBarChart(wList, m, T, dir)}
@@ -722,7 +808,7 @@ const LEGAL_COPY = {
   disclaimer: ['Research Disclaimer', '<p>Historical hit rates are research indicators, not guarantees or predictions of future performance. Always verify player active/injury status and official starting lineups close to tip-off.</p>'],
 };
 
-const VIEWS = { slate: viewSlate, master: viewMaster, team: viewTeam, cons: viewCons, log: viewLog, import: viewImport, dq: viewDQ };
+const VIEWS = { slate: viewSlate, trends: viewTrends, master: viewMaster, team: viewTeam, cons: viewCons, log: viewLog, import: viewImport, dq: viewDQ };
 
 function render() {
   renderHeaderStatus();
@@ -795,6 +881,9 @@ view.addEventListener('change', (e) => {
   else if (id === 'sMinPct') ui.sMinPct = Number(val);
   else if (id === 'logPlayer') ui.player = val;
   else if (id === 'teamWin') { const w = parseWin(val); if (!enforceProWindow(w)) return render(); ui.teamWindow = w; }
+  else if (id === 'tWin') { const w = parseWin(val); if (!enforceProWindow(w)) return render(); ui.tWindow = w; }
+  else if (id === 'tMinPct') ui.tMinPct = Number(val);
+  else if (id === 'tMinN') ui.tMinN = Math.max(1, Number(val) || 1);
   else if (id === 'cMarket') { if (!enforceProMarket(val)) return render(); ui.cMarket = val; ui.cT = THRESHOLDS[val][0]; }
   else if (id === 'cT') ui.cT = Number(val);
   else if (id === 'cDir') ui.cDir = val;
@@ -843,6 +932,23 @@ view.addEventListener('click', async (e) => {
     return;
   }
   if (e.target.closest('[data-upgrade]')) { openPricingModal(); return; }
+  const pinBtn = e.target.closest('[data-pin-player]');
+  if (pinBtn) {
+    ui.slip.push({
+      player: pinBtn.dataset.pinPlayer,
+      market: pinBtn.dataset.pinMarket,
+      threshold: Number(pinBtn.dataset.pinT),
+    });
+    render();
+    return;
+  }
+  const rmBtn = e.target.closest('[data-rm-slip]');
+  if (rmBtn) {
+    ui.slip.splice(Number(rmBtn.dataset.rmSlip), 1);
+    render();
+    return;
+  }
+  if (e.target.id === 'clearSlipBtn') { ui.slip = []; render(); return; }
   if (e.target.id === 'impBtn') doImport();
   if (e.target.id === 'refreshLiveBtn') { await fetchLiveData(); }
   if (e.target.id === 'backfillBtn') {
