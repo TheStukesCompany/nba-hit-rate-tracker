@@ -15,7 +15,7 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             city TEXT,
             name TEXT NOT NULL,
             full_name TEXT NOT NULL,
-            abbreviation TEXT NOT NULL UNIQUE,
+            abbreviation TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
 
@@ -227,6 +227,29 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             error_message TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_ing_started ON ingestion_logs(started_at DESC);
+        """,
+    ),
+    (
+        2,
+        "allow_historical_team_abbreviations",
+        """
+        PRAGMA foreign_keys=OFF;
+        CREATE TABLE IF NOT EXISTS teams_new (
+            id INTEGER PRIMARY KEY,
+            conference TEXT,
+            division TEXT,
+            city TEXT,
+            name TEXT NOT NULL,
+            full_name TEXT NOT NULL,
+            abbreviation TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT OR IGNORE INTO teams_new (id, conference, division, city, name, full_name, abbreviation, updated_at)
+            SELECT id, conference, division, city, name, full_name, abbreviation, updated_at FROM teams;
+        DROP TABLE teams;
+        ALTER TABLE teams_new RENAME TO teams;
+        CREATE INDEX IF NOT EXISTS idx_teams_abbr ON teams(abbreviation);
+        PRAGMA foreign_keys=ON;
         """,
     ),
 ]

@@ -136,6 +136,8 @@ def test_migrations_and_analytics_end_to_end(tmp_path):
     assert run_migrations(db_path) == []
 
     teams, players, games, stats = _sample_fixtures()
+    # Add historical franchise sharing BOS abbreviation (real BALLDONTLIE /v1/teams behavior)
+    teams.append({"id": 99, "conference": "East", "division": "Atlantic", "city": "Boston", "name": "Old Celtics", "full_name": "Boston Celtics (Historic)", "abbreviation": "BOS"})
     upsert_teams(db_path, teams)
     upsert_players(db_path, players, is_active=1)
     g_count, final_ids = upsert_games(db_path, games)
