@@ -8,11 +8,11 @@ export default async () => {
     supabaseUrl: process.env.SUPABASE_URL || "",
     supabaseAnonKey: process.env.SUPABASE_ANON_KEY || "",
     stripeEnabled,
-    proPrice: "$24/mo",
+    proPrice: "$1/mo",
     pricing: {
-      proMonthly: "$24/mo",
-      proAnnual: "$149/season",
-      sharpMonthly: "$49/mo",
+      proMonthly: "$1/mo",
+      proAnnual: "$10/season",
+      sharpMonthly: "$2/mo",
       trialDays: 7,
     },
     affiliates: {

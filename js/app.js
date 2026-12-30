@@ -188,7 +188,7 @@ function renderHeaderStatus() {
   authBtn.textContent = auth.user ? (auth.user.email || 'Account') : 'Sign In';
 
   const upgBtn = document.getElementById('upgradeBtn');
-  upgBtn.textContent = pro ? 'Manage Plan' : `Start 7-Day Free Trial · ${auth.config.proPrice || '$24/mo'}`;
+  upgBtn.textContent = pro ? 'Manage Plan' : `Start 7-Day Free Trial · ${auth.config.proPrice || '$1/mo'}`;
 }
 
 function initAnalytics() {
@@ -424,7 +424,7 @@ function viewEV(s) {
     return `<div class="card">
       <h3 style="margin-top:0">+EV &amp; Multi-Book Line Discrepancy Scanner (Sharp Tier)</h3>
       <p class="muted">Compare historical hit rates against no-vig implied probabilities and spot line discrepancies across DraftKings, FanDuel, BetMGM, PrizePicks, and Underdog.</p>
-      <button class="btn btn-primary" data-upgrade="1">Start 7-Day Free Trial · Sharp ($49/mo)</button>
+      <button class="btn btn-primary" data-upgrade="1">Start 7-Day Free Trial · Sharp ($2/mo)</button>
     </div>`;
   }
   if (!s.slate.length) {
@@ -897,7 +897,7 @@ function openPricingModal(reason = '') {
   const pro = auth.isPro();
   const sharp = auth.isSharp();
   const stripeReady = auth.config.stripeEnabled;
-  const pr = auth.config.pricing || { proMonthly: '$24/mo', proAnnual: '$149/season', sharpMonthly: '$49/mo', trialDays: 7 };
+  const pr = auth.config.pricing || { proMonthly: '$1/mo', proAnnual: '$10/season', sharpMonthly: '$2/mo', trialDays: 7 };
   showModal('Ball Up Top — Plans & Pricing (7-Day Free Trial)', `
     ${reason ? `<div class="disclaimer">${esc(reason)}</div>` : ''}
     <div class="pricing-grid">
@@ -924,7 +924,7 @@ function openPricingModal(reason = '') {
         </ul>
         ${stripeReady
           ? `<div class="controls">
-               <button class="btn btn-primary" data-checkout-tier="pro">${pro ? 'Manage Billing' : 'Start 7-Day Trial ($24/mo)'}</button>
+               <button class="btn btn-primary" data-checkout-tier="pro">${pro ? 'Manage Billing' : 'Start 7-Day Trial ($1/mo)'}</button>
                <button class="btn" data-checkout-tier="pro_annual">Annual (${esc(pr.proAnnual)})</button>
              </div>`
           : `<button class="btn btn-primary" id="demoProBtn">${pro ? 'Disable Demo Preview' : 'Enable Demo Pro / Sharp Preview'}</button>
@@ -941,7 +941,7 @@ function openPricingModal(reason = '') {
           <li>1-click branded PNG Share Cards</li>
         </ul>
         ${stripeReady
-          ? `<button class="btn btn-primary" data-checkout-tier="sharp">${sharp ? 'Manage Sharp Plan' : 'Start 7-Day Trial ($49/mo)'}</button>`
+          ? `<button class="btn btn-primary" data-checkout-tier="sharp">${sharp ? 'Manage Sharp Plan' : 'Start 7-Day Trial ($2/mo)'}</button>`
           : `<button class="btn" id="demoProBtn2">${sharp ? 'Sharp Preview Active' : 'Enable Demo Preview'}</button>`}
       </div>
     </div>`);

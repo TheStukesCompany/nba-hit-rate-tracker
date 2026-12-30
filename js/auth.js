@@ -8,8 +8,8 @@ export class AuthClient {
       supabaseUrl: '',
       supabaseAnonKey: '',
       stripeEnabled: false,
-      proPrice: '$24/mo',
-      pricing: { proMonthly: '$24/mo', proAnnual: '$149/season', sharpMonthly: '$49/mo', trialDays: 7 },
+      proPrice: '$1/mo',
+      pricing: { proMonthly: '$1/mo', proAnnual: '$10/season', sharpMonthly: '$2/mo', trialDays: 7 },
       affiliates: {
         draftkings: 'https://sportsbook.draftkings.com/',
         fanduel: 'https://sportsbook.fanduel.com/',
