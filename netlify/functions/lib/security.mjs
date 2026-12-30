@@ -1,5 +1,5 @@
 const RATE_BUCKETS = new Map();
-const COMBO_MARKETS = new Set(["pra", "pr", "pa", "ra"]);
+const COMBO_MARKETS = new Set(["pra", "pr", "pa", "ra", "sb", "dd", "td"]);
 
 export function getClientIp(req) {
   if (!req || !req.headers) return "unknown";

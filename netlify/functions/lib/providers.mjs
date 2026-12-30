@@ -96,6 +96,9 @@ export async function fetchBallDontLie(apiKey, daysBack = 14) {
           fg3a: dnp ? null : parseIntOrNull(row.fg3a),
           reb: dnp ? null : parseIntOrNull(row.reb),
           ast: dnp ? null : parseIntOrNull(row.ast),
+          stl: dnp ? null : parseIntOrNull(row.stl),
+          blk: dnp ? null : parseIntOrNull(row.blk),
+          tov: dnp ? null : parseIntOrNull(row.turnover),
           dnp,
           notes: dnp ? "DNP" : "",
           verified: true,
@@ -144,6 +147,12 @@ const ODDS_MARKET_MAP = {
   player_rebounds: "reb",
   player_assists: "ast",
   player_threes: "fg3m",
+  player_steals: "stl",
+  player_blocks: "blk",
+  player_blocks_steals: "sb",
+  player_turnovers: "tov",
+  player_double_double: "dd",
+  player_triple_double: "td",
   player_points_rebounds_assists: "pra",
   player_points_rebounds: "pr",
   player_points_assists: "pa",
@@ -290,6 +299,9 @@ export async function fetchEspnFallback(daysBack = 4) {
               fg3: names.indexOf("3PT"),
               reb: names.indexOf("REB"),
               ast: names.indexOf("AST"),
+              stl: names.indexOf("STL"),
+              blk: names.indexOf("BLK"),
+              tov: names.indexOf("TO"),
             };
             for (const ath of statBlock.athletes || []) {
               const name = ath.athlete?.displayName;
@@ -305,6 +317,9 @@ export async function fetchEspnFallback(daysBack = 4) {
                 fg3a: dnp ? null : fg3a,
                 reb: dnp || idx.reb < 0 ? null : parseIntOrNull(stats[idx.reb]),
                 ast: dnp || idx.ast < 0 ? null : parseIntOrNull(stats[idx.ast]),
+                stl: dnp || idx.stl < 0 ? null : parseIntOrNull(stats[idx.stl]),
+                blk: dnp || idx.blk < 0 ? null : parseIntOrNull(stats[idx.blk]),
+                tov: dnp || idx.tov < 0 ? null : parseIntOrNull(stats[idx.tov]),
                 dnp,
                 notes: ath.reason || (dnp ? "DNP" : ""),
                 verified: true,
@@ -366,6 +381,9 @@ export async function fetchBallDontLieSeason(apiKey, seasonStr, maxPages = 10) {
           fg3a: dnp ? null : parseIntOrNull(row.fg3a),
           reb: dnp ? null : parseIntOrNull(row.reb),
           ast: dnp ? null : parseIntOrNull(row.ast),
+          stl: dnp ? null : parseIntOrNull(row.stl),
+          blk: dnp ? null : parseIntOrNull(row.blk),
+          tov: dnp ? null : parseIntOrNull(row.turnover),
           dnp,
           notes: dnp ? "DNP" : "",
           verified: true,
@@ -474,6 +492,7 @@ export async function fetchEspnSeasonSample(seasonStr) {
             const idx = {
               min: names.indexOf("MIN"), pts: names.indexOf("PTS"),
               fg3: names.indexOf("3PT"), reb: names.indexOf("REB"), ast: names.indexOf("AST"),
+              stl: names.indexOf("STL"), blk: names.indexOf("BLK"), tov: names.indexOf("TO"),
             };
             for (const ath of statBlock.athletes || []) {
               const name = ath.athlete?.displayName;
@@ -488,6 +507,9 @@ export async function fetchEspnSeasonSample(seasonStr) {
                 fg3m: dnp ? null : fg3m, fg3a: dnp ? null : fg3a,
                 reb: dnp || idx.reb < 0 ? null : parseIntOrNull(stats[idx.reb]),
                 ast: dnp || idx.ast < 0 ? null : parseIntOrNull(stats[idx.ast]),
+                stl: dnp || idx.stl < 0 ? null : parseIntOrNull(stats[idx.stl]),
+                blk: dnp || idx.blk < 0 ? null : parseIntOrNull(stats[idx.blk]),
+                tov: dnp || idx.tov < 0 ? null : parseIntOrNull(stats[idx.tov]),
                 dnp,
                 notes: ath.reason || (dnp ? "DNP" : ""),
                 verified: true,

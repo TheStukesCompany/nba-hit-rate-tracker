@@ -181,3 +181,27 @@ test("decade seasons, inferSeason, filterBySeason, isCrossSeason", () => {
   const csv = parseCSV("player,team,date,pts\nA,DEN,2022-11-15,28\n", "player");
   assert.equal(csv.records[0].season, "2022-23");
 });
+
+test("stl, blk, sb (stocks), tov, dd, td props", () => {
+  const g1 = g("Jokic", "2026-12-01", { pts: 28, reb: 12, ast: 11, stl: 2, blk: 1, tov: 3 });
+  const g2 = g("Jokic", "2026-12-02", { pts: 22, reb: 10, ast: 8, stl: 1, blk: null, tov: 2 });
+  const g3 = g("Jokic", "2026-12-03", { pts: 18, reb: 7, ast: null, stl: 0, blk: 2, tov: 1 });
+
+  assert.equal(statValue(g1, "sb"), 3);
+  assert.equal(statValue(g2, "sb"), null);
+  assert.equal(statValue(g1, "dd"), 1);
+  assert.equal(statValue(g1, "td"), 1);
+  assert.equal(statValue(g2, "dd"), 1);
+  assert.equal(statValue(g2, "td"), 0);
+  assert.equal(statValue(g3, "dd"), null);
+
+  assert.deepEqual(hitRate([g1, g2, g3], "stl", 1), { hits: 2, n: 3, pct: (2 / 3) * 100 });
+  assert.deepEqual(hitRate([g1, g2, g3], "tov", 2.5, "under"), { hits: 2, n: 3, pct: (2 / 3) * 100 });
+  assert.deepEqual(hitRate([g1, g2, g3], "dd", 1), { hits: 2, n: 2, pct: 100 });
+  assert.deepEqual(hitRate([g1, g2, g3], "td", 1), { hits: 1, n: 2, pct: 50 });
+
+  const csv = parseCSV("player,team,date,pts,stl,blk,tov\nA,DEN,2026-12-01,25,2,1,3\n", "player");
+  assert.equal(csv.records[0].stl, 2);
+  assert.equal(csv.records[0].blk, 1);
+  assert.equal(csv.records[0].tov, 3);
+});

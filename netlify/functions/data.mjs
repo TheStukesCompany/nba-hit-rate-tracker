@@ -8,6 +8,7 @@ function mapPlayerRow(r) {
     player: r.player, team: r.team, date: r.date, opponent: r.opponent || "",
     ha: r.ha || "", minutes: r.minutes != null ? Number(r.minutes) : null,
     pts: r.pts, fg3m: r.fg3m, fg3a: r.fg3a, reb: r.reb, ast: r.ast,
+    stl: r.stl ?? null, blk: r.blk ?? null, tov: r.tov ?? null,
     dnp: Boolean(r.dnp), notes: r.notes || "", verified: Boolean(r.verified),
     source: r.source || "Database", season: r.season || inferSeasonFromDate(r.date),
   };

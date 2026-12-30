@@ -10,10 +10,17 @@ import { AuthClient } from './auth.js';
 const LS_KEY = 'nbaHitRate.imported.v1';
 const MARKETS = {
   pts: 'Points', fg3m: '3PM', reb: 'Rebounds', ast: 'Assists',
+  stl: 'Steals', blk: 'Blocks', sb: 'Stocks (STL+BLK)', tov: 'Turnovers',
+  dd: 'Double-Double', td: 'Triple-Double',
   pra: 'PRA', pr: 'PR', pa: 'PA', ra: 'RA',
 };
-const SHORT_MARKETS = { pts: 'Pts', fg3m: '3PM', reb: 'Reb', ast: 'Ast', pra: 'PRA', pr: 'PR', pa: 'PA', ra: 'RA' };
-const PRO_MARKETS = new Set(['pra', 'pr', 'pa', 'ra']);
+const SHORT_MARKETS = {
+  pts: 'Pts', fg3m: '3PM', reb: 'Reb', ast: 'Ast',
+  stl: 'Stl', blk: 'Blk', sb: 'S+B', tov: 'TOV',
+  dd: 'DD', td: 'TD',
+  pra: 'PRA', pr: 'PR', pa: 'PA', ra: 'RA',
+};
+const PRO_MARKETS = new Set(['pra', 'pr', 'pa', 'ra', 'sb', 'dd', 'td']);
 const PRO_WINDOWS = new Set([10, 20, 'season']);
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -353,7 +360,7 @@ function viewSlate(s) {
 
 function viewMaster(s) {
   const pro = auth.isPro();
-  const visibleMarkets = pro ? Object.keys(SHORT_MARKETS) : ['pts', 'fg3m', 'reb', 'ast'];
+  const visibleMarkets = pro ? Object.keys(SHORT_MARKETS) : ['pts', 'fg3m', 'reb', 'ast', 'stl', 'blk', 'tov'];
   const cols = visibleMarkets.flatMap((m) => THRESHOLDS[m].map((t) => [`${m}_${t}`, `${SHORT_MARKETS[m]} ${t}+`]));
   const filters = ui.ha ? { ha: ui.ha } : null;
   const seasonGames = filterBySeason(s.playerGames, ui.season);
@@ -471,7 +478,7 @@ function viewLog(s) {
       <button class="btn" data-player="${esc(ui.player)}">Open Chart &amp; Splits</button>
     </div>
     <div class="tablewrap"><table><thead><tr>
-      <th>Date</th><th>Opponent</th><th>H/A</th><th>Min</th><th>Pts</th><th>3PM</th><th>3PA</th><th>Reb</th><th>Ast</th><th>PRA</th><th>Status / notes</th><th>Source</th>
+      <th>Date</th><th>Opponent</th><th>H/A</th><th>Min</th><th>Pts</th><th>3PM</th><th>3PA</th><th>Reb</th><th>Ast</th><th>Stl</th><th>Blk</th><th>TOV</th><th>PRA</th><th>Status / notes</th><th>Source</th>
     </tr></thead><tbody>
       ${games.map((g) => `<tr>
         <td>${esc(g.date)}</td>
@@ -483,6 +490,9 @@ function viewLog(s) {
         <td class="num">${fmtNum(g.fg3a)}</td>
         <td class="num">${fmtNum(g.reb)}</td>
         <td class="num">${fmtNum(g.ast)}</td>
+        <td class="num">${fmtNum(g.stl)}</td>
+        <td class="num">${fmtNum(g.blk)}</td>
+        <td class="num">${fmtNum(g.tov)}</td>
         <td class="num">${fmtNum(statValue(g, 'pra'))}</td>
         <td>${g.dnp ? badge('out', 'DNP') : ''}${esc(g.notes)}</td>
         <td class="muted">${esc(g.source)}${g.verified ? '' : badge('unv', 'Unverified')}</td>
@@ -520,8 +530,8 @@ function viewImport() {
     </div>
     <p class="muted">Stored locally in your browser: ${imported.playerGames.length} player game(s), ${imported.teamGames.length} team game(s). Rows with same player/team + date replace earlier ones.</p>
     <div class="card muted">
-      Player header: <code>player,team,date,opponent,ha,minutes,pts,fg3m,fg3a,reb,ast,dnp,notes,verified,source</code><br>
-      Team header: <code>team,date,opponent,ha,pts,oppPts,verified,source</code>
+      Player header: <code>player,team,date,opponent,ha,minutes,pts,fg3m,fg3a,reb,ast,stl,blk,tov,dnp,notes,verified,source,season</code><br>
+      Team header: <code>team,date,opponent,ha,pts,oppPts,verified,source,season</code>
     </div>`;
 }
 
@@ -614,13 +624,15 @@ function renderPlayerModal() {
     ${renderBarChart(wList, m, T, dir)}
 
     <div class="tablewrap"><table><thead><tr>
-      <th>Date</th><th>Opp</th><th>H/A</th><th>Min</th><th>Pts</th><th>Reb</th><th>Ast</th><th>3PM</th><th>PRA</th>
+      <th>Date</th><th>Opp</th><th>H/A</th><th>Min</th><th>Pts</th><th>Reb</th><th>Ast</th><th>3PM</th><th>Stl</th><th>Blk</th><th>TOV</th><th>PRA</th>
     </tr></thead><tbody>
       ${wList.map((g) => `<tr>
         <td>${esc(g.date)}</td><td>${esc(g.opponent) || '—'}</td><td>${esc(g.ha) || '—'}</td>
         <td class="num">${fmtNum(g.minutes)}</td><td class="num">${fmtNum(g.pts)}</td>
         <td class="num">${fmtNum(g.reb)}</td><td class="num">${fmtNum(g.ast)}</td>
-        <td class="num">${fmtNum(g.fg3m)}</td><td class="num">${fmtNum(statValue(g, 'pra'))}</td>
+        <td class="num">${fmtNum(g.fg3m)}</td><td class="num">${fmtNum(g.stl)}</td>
+        <td class="num">${fmtNum(g.blk)}</td><td class="num">${fmtNum(g.tov)}</td>
+        <td class="num">${fmtNum(statValue(g, 'pra'))}</td>
       </tr>`).join('')}
     </tbody></table></div>`;
   showModal(`${player} (${latest?.team || 'NBA'}) — Research Profile`, html);

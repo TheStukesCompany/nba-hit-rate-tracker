@@ -68,7 +68,7 @@ export default async (req) => {
           playerGames.map((g) => ({
             player: g.player, team: g.team, date: g.date, opponent: g.opponent,
             ha: g.ha, minutes: g.minutes, pts: g.pts, fg3m: g.fg3m, fg3a: g.fg3a,
-            reb: g.reb, ast: g.ast, dnp: g.dnp, notes: g.notes,
+            reb: g.reb, ast: g.ast, stl: g.stl ?? null, blk: g.blk ?? null, tov: g.tov ?? null, dnp: g.dnp, notes: g.notes,
             verified: g.verified, source: g.source, season: g.season || "2026-27",
           })),
           { onConflict: "player,date" }

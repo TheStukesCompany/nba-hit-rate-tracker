@@ -17,6 +17,9 @@ create table if not exists public.player_games (
   fg3a integer,
   reb integer,
   ast integer,
+  stl integer,
+  blk integer,
+  tov integer,
   dnp boolean not null default false,
   notes text not null default '',
   verified boolean not null default true,
@@ -27,6 +30,9 @@ create table if not exists public.player_games (
 );
 
 alter table public.player_games add column if not exists season text not null default '2026-27';
+alter table public.player_games add column if not exists stl integer;
+alter table public.player_games add column if not exists blk integer;
+alter table public.player_games add column if not exists tov integer;
 create index if not exists idx_player_games_player_date on public.player_games (player, date desc);
 create index if not exists idx_player_games_date on public.player_games (date desc);
 create index if not exists idx_player_games_season on public.player_games (season);

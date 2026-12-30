@@ -5,6 +5,12 @@ export const THRESHOLDS = {
   fg3m: [1, 2, 3, 4],
   reb: [5, 8, 10, 12, 15],
   ast: [3, 5, 7, 10],
+  stl: [1, 2, 3],
+  blk: [1, 2, 3],
+  sb: [1, 2, 3, 4],
+  tov: [1, 2, 3, 4],
+  dd: [1],
+  td: [1],
   pra: [20, 25, 30, 35, 40],
   pr: [15, 20, 25, 30],
   pa: [15, 20, 25, 30],
@@ -12,12 +18,13 @@ export const THRESHOLDS = {
   team: [110, 115, 120, 125],
 };
 
-const PLAYER_STATS = ["pts", "fg3m", "reb", "ast", "pra", "pr", "pa", "ra"];
+const PLAYER_STATS = ["pts", "fg3m", "reb", "ast", "stl", "blk", "sb", "tov", "dd", "td", "pra", "pr", "pa", "ra"];
 const COMBO_PARTS = {
   pra: ["pts", "reb", "ast"],
   pr: ["pts", "reb"],
   pa: ["pts", "ast"],
   ra: ["reb", "ast"],
+  sb: ["stl", "blk"],
 };
 
 const byDateDesc = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
@@ -47,6 +54,11 @@ export function isCrossSeason(games) {
 
 export function statValue(game, stat) {
   if (!game) return null;
+  if (stat === "dd" || stat === "td") {
+    if (!isNum(game.pts) || !isNum(game.reb) || !isNum(game.ast)) return null;
+    const cats = [game.pts, game.reb, game.ast, game.stl, game.blk].filter((v) => isNum(v) && v >= 10).length;
+    return stat === "dd" ? (cats >= 2 ? 1 : 0) : (cats >= 3 ? 1 : 0);
+  }
   const parts = COMBO_PARTS[stat];
   if (parts) {
     let sum = 0;
@@ -150,6 +162,10 @@ export function playerRows(games, window, filters) {
         fg3m: avg(list, "fg3m"),
         reb: avg(list, "reb"),
         ast: avg(list, "ast"),
+        stl: avg(list, "stl"),
+        blk: avg(list, "blk"),
+        sb: avg(list, "sb"),
+        tov: avg(list, "tov"),
         pra: avg(list, "pra"),
         pr: avg(list, "pr"),
         pa: avg(list, "pa"),
@@ -195,10 +211,10 @@ export function teamRows(teamGames, window) {
 }
 
 const FIELDS = {
-  player: ["player", "team", "date", "opponent", "ha", "minutes", "pts", "fg3m", "fg3a", "reb", "ast", "dnp", "notes", "verified", "source", "season"],
+  player: ["player", "team", "date", "opponent", "ha", "minutes", "pts", "fg3m", "fg3a", "reb", "ast", "stl", "blk", "tov", "dnp", "notes", "verified", "source", "season"],
   team: ["team", "date", "opponent", "ha", "pts", "oppPts", "verified", "source", "season"],
 };
-const NUMERIC = { player: ["minutes", "pts", "fg3m", "fg3a", "reb", "ast"], team: ["pts", "oppPts"] };
+const NUMERIC = { player: ["minutes", "pts", "fg3m", "fg3a", "reb", "ast", "stl", "blk", "tov"], team: ["pts", "oppPts"] };
 const REQUIRED_NUM = { player: [], team: ["pts", "oppPts"] };
 
 function splitCSV(text) {
