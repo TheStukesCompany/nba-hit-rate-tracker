@@ -212,10 +212,42 @@ function initAnalytics() {
   }
 }
 
+const FUNNEL_EVENTS = new Set([
+  'signup',
+  'trial_started',
+  'affiliate_click',
+  'checkout_started',
+  'pricing_opened',
+]);
+
+function getAnalyticsSessionId() {
+  try {
+    const key = 'ballUpTop.sid.v1';
+    let sid = sessionStorage.getItem(key);
+    if (!sid) {
+      sid = (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      sessionStorage.setItem(key, sid);
+    }
+    return sid;
+  } catch {
+    return null;
+  }
+}
+
 function trackEvent(name, props = {}) {
   try {
     if (typeof window.plausible === 'function') window.plausible(name, { props });
     if (typeof window.gtag === 'function') window.gtag('event', name, props);
+    if (FUNNEL_EVENTS.has(name) && auth.sb) {
+      auth.sb.from('kpi_events').insert({
+        event_name: name,
+        user_id: auth.user?.id || null,
+        session_id: getAnalyticsSessionId(),
+        properties: props,
+      }).then(() => {}).catch(() => {});
+    }
   } catch {
     // Analytics must never break UI
   }
@@ -238,11 +270,11 @@ function viewSlate(s) {
 
   const aff = auth.config.affiliates || {};
   const bookLinksHtml = [
-    ['DK', aff.draftkings],
-    ['FD', aff.fanduel],
-    ['PP', aff.prizepicks],
-    ['UD', aff.underdog],
-  ].filter(([, url]) => url).map(([lbl, url]) => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="badge def" style="text-decoration:none;margin-left:3px">${lbl}</a>`).join('');
+    ['DK', 'draftkings', aff.draftkings],
+    ['FD', 'fanduel', aff.fanduel],
+    ['PP', 'prizepicks', aff.prizepicks],
+    ['UD', 'underdog', aff.underdog],
+  ].filter(([, , url]) => url).map(([lbl, key, url]) => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-affiliate="${esc(key)}" class="badge def" style="text-decoration:none;margin-left:3px">${lbl}</a>`).join('');
 
   // Group multi-book slate rows by player|market when live odds are present
   let rows = [];
@@ -751,7 +783,7 @@ function viewDQ(s) {
       <li>${nullPts} appearance rows have no points recorded; those games are excluded from points denominators.</li>
     </ul></div>
     <div class="card"><h3>External Research References</h3><ul>
-      <li><a href="https://dknetwork.draftkings.com/nba-player-prop-trends-tracker-free-parlay-builder-betting-tool/" target="_blank" rel="noopener noreferrer" style="color:var(--acc)">DraftKings NBA Player Prop Trends Tracker</a> — external prop trend cross-check</li>
+      <li><a href="https://dknetwork.draftkings.com/nba-player-prop-trends-tracker-free-parlay-builder-betting-tool/" target="_blank" rel="noopener noreferrer" data-affiliate="draftkings_trends" style="color:var(--acc)">DraftKings NBA Player Prop Trends Tracker</a> — external prop trend cross-check</li>
       <li><a href="https://www.teamrankings.com/nba/ranking/consistency-by-other" target="_blank" rel="noopener noreferrer" style="color:var(--acc)">TeamRankings NBA Consistency Rankings</a> — external team variance reference</li>
       <li><a href="https://databallr.com/" target="_blank" rel="noopener noreferrer" style="color:var(--acc)">Databallr</a> — external NBA splits &amp; advanced player profiles</li>
     </ul></div>
@@ -1317,6 +1349,13 @@ modalBody.addEventListener('click', async (e) => {
     auth.setDemoPro(!auth.isPro());
     closeModal();
     render();
+  } else if (e.target.closest('[data-affiliate]')) {
+    const affEl = e.target.closest('[data-affiliate]');
+    trackEvent('affiliate_click', {
+      sportsbook: affEl.dataset.affiliate,
+      url: affEl.href || '',
+      tab: ui.tab,
+    });
   } else if (e.target.closest('[data-checkout-tier]')) {
     const tier = e.target.closest('[data-checkout-tier]').dataset.checkoutTier;
     trackEvent('checkout_started', { tier });
@@ -1361,7 +1400,10 @@ modalBody.addEventListener('click', async (e) => {
     const msg = document.getElementById('authMsg');
     try {
       if (e.target.id === 'doSignIn') await auth.signIn(email, pass);
-      else await auth.signUp(email, pass);
+      else {
+        await auth.signUp(email, pass);
+        trackEvent('signup', { method: 'email' });
+      }
       closeModal();
       await fetchLiveData();
     } catch (err) {
@@ -1376,5 +1418,15 @@ auth.onPasswordRecovery = openSetPasswordModal;
 render();
 auth.init().then(() => {
   initAnalytics();
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('checkout') === 'success') {
+    trackEvent('trial_started', {
+      source: 'stripe_checkout',
+      trial_days: auth.config?.pricing?.trialDays || 7,
+    });
+    params.delete('checkout');
+    const qs = params.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`);
+  }
   return fetchLiveData();
 });

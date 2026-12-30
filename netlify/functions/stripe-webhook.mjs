@@ -2,6 +2,21 @@ import Stripe from "stripe";
 import { createClient } from "@supabase/supabase-js";
 import { reportError } from "./lib/telemetry.mjs";
 
+async function recordKpiEvent(sb, eventName, userId, properties = {}) {
+  try {
+    const tbl = sb.from("kpi_events");
+    if (tbl && typeof tbl.insert === "function") {
+      await tbl.insert({
+        event_name: eventName,
+        user_id: userId || null,
+        properties,
+      });
+    }
+  } catch {
+    // Never fail webhook processing due to KPI logging
+  }
+}
+
 export async function processStripeEvent(event, sb) {
   const now = new Date().toISOString();
 
@@ -19,6 +34,11 @@ export async function processStripeEvent(event, sb) {
       }).eq("id", userId);
       if (error) return { ok: false, error };
     }
+    await recordKpiEvent(sb, "trial_started", userId, {
+      source: "stripe_webhook",
+      plan,
+      customer: session.customer || null,
+    });
   } else if (event.type === "customer.subscription.updated" || event.type === "customer.subscription.deleted") {
     const sub = event.data.object;
     const active = sub.status === "active" || sub.status === "trialing";
@@ -28,6 +48,12 @@ export async function processStripeEvent(event, sb) {
       updated_at: now,
     }).eq("stripe_subscription_id", sub.id);
     if (error) return { ok: false, error };
+    if (event.type === "customer.subscription.deleted" || sub.status === "canceled") {
+      await recordKpiEvent(sb, "subscription_canceled", null, {
+        subscription: sub.id,
+        status: sub.status,
+      });
+    }
   } else if (event.type === "invoice.payment_failed") {
     const inv = event.data.object;
     if (inv.customer) {
@@ -46,6 +72,10 @@ export async function processStripeEvent(event, sb) {
         updated_at: now,
       }).eq("stripe_customer_id", inv.customer);
       if (error) return { ok: false, error };
+      await recordKpiEvent(sb, "payment_succeeded", null, {
+        customer: inv.customer,
+        subscription: inv.subscription,
+      });
     }
   }
 

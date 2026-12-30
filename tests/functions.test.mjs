@@ -6,6 +6,7 @@ import configHandler from "../netlify/functions/config.mjs";
 import backfillHandler from "../netlify/functions/backfill-season.mjs";
 import { seasonStartYear } from "../netlify/functions/lib/providers.mjs";
 import { normalizeAbbr, parseEspnRoster } from "../netlify/functions/rosters.mjs";
+import metricsHandler, { computeMetrics, metricsToCsv } from "../netlify/functions/metrics.mjs";
 
 test("checkRateLimit allows up to limit then blocks with retryAfter", () => {
   resetRateLimits();
@@ -135,4 +136,144 @@ test("normalizeAbbr and parseEspnRoster handle flat NBA athlete arrays", () => {
   });
   assert.equal(grouped.length, 1);
   assert.equal(grouped[0].name, "Stephen Curry");
+});
+
+test("computeMetrics calculates SaaS KPIs (signups, conversion, churn, MRR, ARR, CAC/LTV)", () => {
+  const profiles = [
+    { id: "u1", plan: "pro", subscription_status: "active" },
+    { id: "u2", plan: "pro", subscription_status: "active" },
+    { id: "u3", plan: "sharp", subscription_status: "active" },
+    { id: "u4", plan: "pro", subscription_status: "canceled" },
+    { id: "u5", plan: "free", subscription_status: "trialing" },
+    { id: "u6", plan: "free", subscription_status: "inactive" },
+  ];
+  const kpiEvents = [
+    { event_name: "signup" },
+    { event_name: "pricing_opened" },
+    { event_name: "checkout_started" },
+    { event_name: "trial_started" },
+    { event_name: "trial_started" },
+    { event_name: "trial_started" },
+    { event_name: "trial_started" },
+    { event_name: "trial_started" },
+    { event_name: "affiliate_click" },
+    { event_name: "affiliate_click" },
+  ];
+
+  const m = computeMetrics({
+    profiles,
+    kpiEvents,
+    marketingSpend: 30,
+    now: new Date("2026-12-30T00:00:00.000Z"),
+  });
+
+  assert.equal(m.signups, 6);
+  assert.equal(m.paidUsers, 3);
+  assert.equal(m.activePro, 2);
+  assert.equal(m.activeSharp, 1);
+  assert.equal(m.trialingUsers, 1);
+  assert.equal(m.canceledUsers, 1);
+  // 3 paid out of 5 trial_started events = 60%
+  assert.equal(m.trialToPaidConversionPct, 60);
+  // 1 canceled out of (3 active + 1 canceled) = 25%
+  assert.equal(m.monthlyChurnPct, 25);
+  // 2 * $1 + 1 * $2 = $4 MRR, $48 ARR
+  assert.equal(m.mrr, 4);
+  assert.equal(m.arr, 48);
+  // ARPU = 4 / 3 = 1.33, LTV = (4/3) / 0.25 = 5.33, CAC = 30 / 3 = 10
+  assert.equal(m.arpu, 1.33);
+  assert.equal(m.ltv, 5.33);
+  assert.equal(m.cac, 10);
+  assert.equal(m.ltvToCacRatio, 0.53);
+  assert.equal(m.funnel.affiliateClicks, 2);
+  assert.equal(m.funnel.checkoutStarted, 1);
+});
+
+test("computeMetrics handles empty state and zero-churn LTV without divide-by-zero", () => {
+  const empty = computeMetrics({ profiles: [], kpiEvents: [], marketingSpend: 100 });
+  assert.equal(empty.signups, 0);
+  assert.equal(empty.mrr, 0);
+  assert.equal(empty.arr, 0);
+  assert.equal(empty.trialToPaidConversionPct, 0);
+  assert.equal(empty.monthlyChurnPct, 0);
+  assert.equal(empty.cac, 0);
+  assert.equal(empty.ltv, 0);
+
+  const zeroChurn = computeMetrics({
+    profiles: [{ id: "u1", plan: "sharp", subscription_status: "active" }],
+    kpiEvents: [],
+    marketingSpend: 0,
+  });
+  assert.equal(zeroChurn.monthlyChurnPct, 0);
+  assert.equal(zeroChurn.mrr, 2);
+  assert.equal(zeroChurn.ltv, 24);
+  assert.equal(zeroChurn.ltvAssumedMonthsWhenZeroChurn, 12);
+});
+
+test("metricsHandler enforces SYNC_SECRET and supports JSON and ?format=csv", async () => {
+  const prevSecret = process.env.SYNC_SECRET;
+  try {
+    process.env.SYNC_SECRET = "test-sync-secret";
+
+    const postRes = await metricsHandler(new Request("http://localhost/api/metrics", { method: "POST" }));
+    assert.equal(postRes.status, 405);
+
+    const unauthRes = await metricsHandler(new Request("http://localhost/api/metrics", { method: "GET" }));
+    assert.equal(unauthRes.status, 401);
+
+    const mockSb = {
+      from: (table) => ({
+        select: async () => {
+          if (table === "profiles") {
+            return {
+              data: [
+                { id: "1", plan: "pro", subscription_status: "active" },
+                { id: "2", plan: "sharp", subscription_status: "active" },
+              ],
+              error: null,
+            };
+          }
+          return {
+            data: [
+              { event_name: "signup", created_at: "2026-12-30T00:00:00Z" },
+              { event_name: "affiliate_click", created_at: "2026-12-30T00:01:00Z" },
+            ],
+            error: null,
+          };
+        },
+      }),
+    };
+
+    const jsonRes = await metricsHandler(
+      new Request("http://localhost/api/metrics?spend=10", {
+        method: "GET",
+        headers: { "x-sync-secret": "test-sync-secret" },
+      }),
+      { supabaseClient: mockSb }
+    );
+    assert.equal(jsonRes.status, 200);
+    const json = await jsonRes.json();
+    assert.equal(json.signups, 2);
+    assert.equal(json.mrr, 3);
+    assert.equal(json.arr, 36);
+    assert.equal(json.cac, 5);
+
+    const csvRes = await metricsHandler(
+      new Request("http://localhost/api/metrics?format=csv", {
+        method: "GET",
+        headers: { Authorization: "Bearer test-sync-secret" },
+      }),
+      { supabaseClient: mockSb }
+    );
+    assert.equal(csvRes.status, 200);
+    assert.ok(csvRes.headers.get("content-type").includes("text/csv"));
+    const csvText = await csvRes.text();
+    assert.ok(csvText.includes("metric,value,unit"));
+    assert.ok(csvText.includes("mrr,3,USD"));
+    assert.ok(csvText.includes("arr,36,USD"));
+    assert.ok(csvText.includes("funnel_affiliate_clicks,1,events"));
+  } finally {
+    if (prevSecret === undefined) delete process.env.SYNC_SECRET;
+    else process.env.SYNC_SECRET = prevSecret;
+  }
 });
