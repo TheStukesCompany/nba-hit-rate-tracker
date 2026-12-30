@@ -137,11 +137,52 @@ function renderHeaderStatus() {
   pb.className = pro ? 'pill pill-pro' : 'pill';
   pb.textContent = pro ? (auth.profile?.plan === 'pro' ? 'Pro' : 'Pro (Demo)') : 'Free';
 
+  const dunning = document.getElementById('dunningBanner');
+  if (dunning) {
+    if (auth.profile?.subscription_status === 'past_due') {
+      dunning.classList.remove('hidden');
+      dunning.innerHTML = '<strong>Payment Past Due:</strong> Your Pro subscription payment failed. <button class="link-btn" id="dunningPortalBtn" style="color:#fff;margin-left:6px">Update Payment Method</button>';
+    } else {
+      dunning.classList.add('hidden');
+      dunning.innerHTML = '';
+    }
+  }
+
   const authBtn = document.getElementById('authBtn');
   authBtn.textContent = auth.user ? (auth.user.email || 'Account') : 'Sign In';
 
   const upgBtn = document.getElementById('upgradeBtn');
   upgBtn.textContent = pro ? 'Manage Plan' : `Upgrade Pro · ${auth.config.proPrice || '$9.99/mo'}`;
+}
+
+function initAnalytics() {
+  const { plausibleDomain, gaMeasurementId } = auth.config || {};
+  if (plausibleDomain && !document.querySelector('script[data-domain]')) {
+    const s = document.createElement('script');
+    s.defer = true;
+    s.dataset.domain = plausibleDomain;
+    s.src = 'https://plausible.io/js/script.js';
+    document.head.appendChild(s);
+  }
+  if (gaMeasurementId && !window.gtag) {
+    const s = document.createElement('script');
+    s.async = true;
+    s.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(gaMeasurementId)}`;
+    document.head.appendChild(s);
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = function () { window.dataLayer.push(arguments); };
+    window.gtag('js', new Date());
+    window.gtag('config', gaMeasurementId);
+  }
+}
+
+function trackEvent(name, props = {}) {
+  try {
+    if (typeof window.plausible === 'function') window.plausible(name, { props });
+    if (typeof window.gtag === 'function') window.gtag('event', name, props);
+  } catch {
+    // Analytics must never break UI
+  }
 }
 
 function renderTabs() {
@@ -559,6 +600,7 @@ function renderPlayerModal() {
 }
 
 function openPricingModal(reason = '') {
+  trackEvent('pricing_opened', { reason: reason || 'header' });
   const pro = auth.isPro();
   const stripeReady = auth.config.stripeEnabled;
   showModal('Ball Up Top — Plans & Pricing', `
@@ -616,8 +658,21 @@ function openAuthModal() {
       <div class="controls">
         <button class="btn btn-primary" id="doSignIn" ${!sbReady ? 'disabled' : ''}>Sign In</button>
         <button class="btn" id="doSignUp" ${!sbReady ? 'disabled' : ''}>Create Account</button>
+        <button class="link-btn" id="forgotPassBtn" ${!sbReady ? 'disabled' : ''}>Forgot password?</button>
       </div>
       <div id="authMsg" class="muted"></div>
+    </div>`);
+}
+
+function openSetPasswordModal() {
+  showModal('Set New Password', `
+    <div class="card">
+      <p class="muted">Enter your new password below to complete recovery.</p>
+      <div class="controls">
+        <input id="newPassInput" type="password" placeholder="New password (min 6 chars)" style="min-width:220px">
+        <button class="btn btn-primary" id="saveNewPassBtn">Save Password</button>
+      </div>
+      <div id="newPassMsg" class="muted"></div>
     </div>`);
 }
 
@@ -644,7 +699,7 @@ function render() {
 
 async function fetchLiveData() {
   try {
-    const res = await fetch('/api/data');
+    const res = await fetch('/api/data', { headers: auth.getAuthHeaders() });
     if (res.ok) {
       const json = await res.json();
       if (json && (json.playerGames || json.teamGames || json.slate)) {
@@ -660,7 +715,12 @@ async function fetchLiveData() {
 // Event delegation
 document.getElementById('tabs').addEventListener('click', (e) => {
   const t = e.target.dataset.tab;
-  if (t) { ui.tab = t; render(); }
+  if (t) { ui.tab = t; trackEvent('tab_view', { tab: t }); render(); }
+});
+document.getElementById('dunningBanner')?.addEventListener('click', async (e) => {
+  if (e.target.id === 'dunningPortalBtn') {
+    try { await auth.openPortal(); } catch (err) { alert(err.message); }
+  }
 });
 document.getElementById('authBtn').addEventListener('click', openAuthModal);
 document.getElementById('upgradeBtn').addEventListener('click', () => openPricingModal());
@@ -715,6 +775,7 @@ view.addEventListener('click', async (e) => {
     ui.modalPlayer = pBtn.dataset.player;
     ui.modalMarket = ui.tab === 'slate' ? ui.sMarket : 'pts';
     ui.modalThreshold = ui.tab === 'slate' ? ui.sT : THRESHOLDS[ui.modalMarket][0];
+    trackEvent('player_profile_open', { player: ui.modalPlayer });
     renderPlayerModal();
     return;
   }
@@ -766,6 +827,7 @@ modalBody.addEventListener('click', async (e) => {
     closeModal();
     render();
   } else if (e.target.id === 'checkoutBtn') {
+    trackEvent('checkout_started');
     try {
       if (auth.isPro() && auth.profile?.stripe_customer_id) await auth.openPortal();
       else await auth.startCheckout();
@@ -777,7 +839,30 @@ modalBody.addEventListener('click', async (e) => {
   } else if (e.target.id === 'signOutBtn') {
     await auth.signOut();
     closeModal();
-    render();
+    await fetchLiveData();
+  } else if (e.target.id === 'forgotPassBtn') {
+    const email = document.getElementById('authEmail').value.trim();
+    const msg = document.getElementById('authMsg');
+    if (!email) { msg.textContent = 'Enter your email address first.'; msg.className = 'errors'; return; }
+    try {
+      await auth.resetPassword(email);
+      msg.textContent = 'Password reset email sent. Check your inbox.';
+      msg.className = 'ok';
+    } catch (err) {
+      msg.textContent = err.message;
+      msg.className = 'errors';
+    }
+  } else if (e.target.id === 'saveNewPassBtn') {
+    const pass = document.getElementById('newPassInput').value;
+    const msg = document.getElementById('newPassMsg');
+    try {
+      await auth.updatePassword(pass);
+      closeModal();
+      render();
+    } catch (err) {
+      msg.textContent = err.message;
+      msg.className = 'errors';
+    }
   } else if (e.target.id === 'doSignIn' || e.target.id === 'doSignUp') {
     const email = document.getElementById('authEmail').value.trim();
     const pass = document.getElementById('authPass').value;
@@ -786,7 +871,7 @@ modalBody.addEventListener('click', async (e) => {
       if (e.target.id === 'doSignIn') await auth.signIn(email, pass);
       else await auth.signUp(email, pass);
       closeModal();
-      render();
+      await fetchLiveData();
     } catch (err) {
       msg.textContent = err.message;
       msg.className = 'errors';
@@ -795,5 +880,9 @@ modalBody.addEventListener('click', async (e) => {
 });
 
 // Init
+auth.onPasswordRecovery = openSetPasswordModal;
 render();
-auth.init().then(() => fetchLiveData());
+auth.init().then(() => {
+  initAnalytics();
+  return fetchLiveData();
+});

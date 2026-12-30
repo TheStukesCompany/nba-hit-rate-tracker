@@ -3,12 +3,22 @@ const DEMO_PRO_KEY = 'ballUpTop.demoPro.v1';
 
 export class AuthClient {
   constructor() {
-    this.config = { brand: 'Ball Up Top', supabaseUrl: '', supabaseAnonKey: '', stripeEnabled: false, proPrice: '$9.99/mo' };
+    this.config = {
+      brand: 'Ball Up Top',
+      supabaseUrl: '',
+      supabaseAnonKey: '',
+      stripeEnabled: false,
+      proPrice: '$9.99/mo',
+      plausibleDomain: '',
+      gaMeasurementId: '',
+    };
     this.sb = null;
     this.user = null;
+    this.accessToken = '';
     this.profile = null;
     this.favorites = new Set(this.loadLocalFavs());
     this.demoPro = localStorage.getItem(DEMO_PRO_KEY) === '1';
+    this.onPasswordRecovery = null;
   }
 
   loadLocalFavs() {
@@ -18,6 +28,10 @@ export class AuthClient {
 
   saveLocalFavs() {
     localStorage.setItem(FAV_LS_KEY, JSON.stringify([...this.favorites]));
+  }
+
+  getAuthHeaders() {
+    return this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {};
   }
 
   isPro() {
@@ -38,11 +52,18 @@ export class AuthClient {
       // Static local server without Netlify Functions — guest mode
     }
 
-    if (this.config.supabaseUrl && this.config.supabaseAnonKey) {
+    if (this.config.supabaseUrl && this.config.supabaseAnonKey && window.supabase?.createClient) {
       try {
-        const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
-        this.sb = createClient(this.config.supabaseUrl, this.config.supabaseAnonKey);
+        this.sb = window.supabase.createClient(this.config.supabaseUrl, this.config.supabaseAnonKey);
+        this.sb.auth.onAuthStateChange((event, session) => {
+          this.accessToken = session?.access_token || '';
+          this.user = session?.user || null;
+          if (event === 'PASSWORD_RECOVERY' && typeof this.onPasswordRecovery === 'function') {
+            this.onPasswordRecovery();
+          }
+        });
         const { data } = await this.sb.auth.getSession();
+        this.accessToken = data?.session?.access_token || '';
         this.user = data?.session?.user || null;
         if (this.user) await this.loadUserData();
       } catch (err) {
@@ -68,6 +89,7 @@ export class AuthClient {
     if (!this.sb) throw new Error('Supabase Auth is not configured yet.');
     const { data, error } = await this.sb.auth.signInWithPassword({ email, password });
     if (error) throw error;
+    this.accessToken = data?.session?.access_token || '';
     this.user = data.user;
     await this.loadUserData();
   }
@@ -76,13 +98,29 @@ export class AuthClient {
     if (!this.sb) throw new Error('Supabase Auth is not configured yet.');
     const { data, error } = await this.sb.auth.signUp({ email, password });
     if (error) throw error;
+    this.accessToken = data?.session?.access_token || '';
     this.user = data.user;
     if (this.user) await this.loadUserData();
     return data;
   }
 
+  async resetPassword(email) {
+    if (!this.sb) throw new Error('Supabase Auth is not configured yet.');
+    const { error } = await this.sb.auth.resetPasswordForEmail(email, {
+      redirectTo: window.location.origin,
+    });
+    if (error) throw error;
+  }
+
+  async updatePassword(newPassword) {
+    if (!this.sb) throw new Error('Supabase Auth is not configured yet.');
+    const { error } = await this.sb.auth.updateUser({ password: newPassword });
+    if (error) throw error;
+  }
+
   async signOut() {
     if (this.sb) await this.sb.auth.signOut();
+    this.accessToken = '';
     this.user = null;
     this.profile = null;
   }

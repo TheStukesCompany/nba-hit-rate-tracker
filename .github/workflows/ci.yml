@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - run: npm ci
+      - run: npm test
+      - run: |
+          node --check js/engine.js
+          node --check js/app.js
+          node --check js/auth.js
+          node --check js/charts.js
+          node --check netlify/functions/data.mjs
+          node --check netlify/functions/sync-daily.mjs
+          node --check netlify/functions/stripe-webhook.mjs
+          node --check netlify/functions/config.mjs

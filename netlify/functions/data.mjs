@@ -1,5 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { fetchEspnFallback } from "./lib/providers.mjs";
+import { checkRateLimit, getClientIp, resolveUserTier, enforceFreeTierPayload } from "./lib/security.mjs";
+import { reportError } from "./lib/telemetry.mjs";
 
 function mapPlayerRow(r) {
   return {
@@ -29,58 +31,94 @@ function mapSlateRow(r) {
   };
 }
 
-export default async () => {
+export default async (req) => {
+  const ip = getClientIp(req);
+  const rl = checkRateLimit(ip, { limit: 60, windowMs: 60000 });
+  if (!rl.allowed) {
+    return new Response(JSON.stringify({ error: "Rate limit exceeded. Please try again shortly." }), {
+      status: 429,
+      headers: {
+        "Content-Type": "application/json",
+        "Retry-After": String(rl.retryAfter),
+      },
+    });
+  }
+
   const supabaseUrl = process.env.SUPABASE_URL;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
   const stripeConfigured = Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_PRO_PRICE_ID);
 
+  let tier = { userId: null, plan: "free", subscriptionStatus: "inactive" };
+  let playerGames = [];
+  let teamGames = [];
+  let slate = [];
+  let meta = {
+    lastUpdated: new Date().toISOString(),
+    provider: "Unavailable",
+    isLive: false,
+    supabaseConfigured: Boolean(supabaseUrl && supabaseKey),
+    stripeConfigured,
+    tier: "free",
+    truncated: false,
+    errors: [],
+  };
+
   if (supabaseUrl && supabaseKey) {
     try {
       const sb = createClient(supabaseUrl, supabaseKey);
+      tier = await resolveUserTier(req, sb);
+
       const [pgRes, tgRes, slRes, syncRes] = await Promise.all([
         sb.from("player_games").select("*").order("date", { ascending: false }).limit(2000),
         sb.from("team_games").select("*").order("date", { ascending: false }).limit(1000),
         sb.from("slate_props").select("*").order("game_date", { ascending: false }).limit(500),
         sb.from("sync_runs").select("*").order("ran_at", { ascending: false }).limit(1),
       ]);
+
+      if (pgRes.error) await reportError("api/data:player_games", pgRes.error);
+      if (tgRes.error) await reportError("api/data:team_games", tgRes.error);
+      if (slRes.error) await reportError("api/data:slate_props", slRes.error);
+
       const latestSync = syncRes.data?.[0];
       if ((pgRes.data?.length || 0) > 0 || (tgRes.data?.length || 0) > 0) {
-        return new Response(JSON.stringify({
-          playerGames: (pgRes.data || []).map(mapPlayerRow),
-          teamGames: (tgRes.data || []).map(mapTeamRow),
-          slate: (slRes.data || []).map(mapSlateRow),
-          meta: {
-            lastUpdated: latestSync?.ran_at || new Date().toISOString(),
-            provider: latestSync?.provider || "Supabase Postgres",
-            isLive: true,
-            supabaseConfigured: true,
-            stripeConfigured,
-          },
-        }), {
-          status: 200,
-          headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=120" },
-        });
+        playerGames = (pgRes.data || []).map(mapPlayerRow);
+        teamGames = (tgRes.data || []).map(mapTeamRow);
+        slate = (slRes.data || []).map(mapSlateRow);
+        meta.lastUpdated = latestSync?.ran_at || new Date().toISOString();
+        meta.provider = latestSync?.provider || "Supabase Postgres";
+        meta.isLive = true;
       }
     } catch (err) {
-      console.error("Supabase read error, falling back to live feed:", err.message);
+      await reportError("api/data:supabase", err);
     }
   }
 
-  const espn = await fetchEspnFallback(4);
-  return new Response(JSON.stringify({
-    playerGames: espn.playerGames,
-    teamGames: espn.teamGames,
-    slate: espn.slate,
-    meta: {
-      lastUpdated: new Date().toISOString(),
-      provider: espn.playerGames.length ? "ESPN Public Feed" : "Unavailable",
-      isLive: espn.playerGames.length > 0,
-      supabaseConfigured: Boolean(supabaseUrl && supabaseKey),
-      stripeConfigured,
-      errors: espn.errors,
-    },
-  }), {
+  if (!meta.isLive) {
+    try {
+      const espn = await fetchEspnFallback(4);
+      playerGames = espn.playerGames;
+      teamGames = espn.teamGames;
+      slate = espn.slate;
+      meta.provider = espn.playerGames.length ? "ESPN Public Feed" : "Unavailable";
+      meta.isLive = espn.playerGames.length > 0;
+      meta.errors = espn.errors;
+    } catch (err) {
+      await reportError("api/data:espn_fallback", err);
+    }
+  }
+
+  meta.tier = tier.plan;
+  if (tier.plan !== "pro") {
+    const redacted = enforceFreeTierPayload({ playerGames, teamGames, slate });
+    playerGames = redacted.playerGames;
+    teamGames = redacted.teamGames;
+    slate = redacted.slate;
+    meta.truncated = redacted.truncated;
+  }
+
+  const cacheControl = tier.userId ? "private, no-store" : "public, max-age=120";
+  return new Response(JSON.stringify({ playerGames, teamGames, slate, meta }), {
     status: 200,
-    headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=300" },
+    headers: { "Content-Type": "application/json", "Cache-Control": cacheControl },
   });
 };
