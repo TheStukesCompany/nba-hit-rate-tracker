@@ -1,3 +1,5 @@
+export const DECADE_SEASONS = ["2026-27", "2025-26", "2024-25", "2023-24", "2022-23", "2021-22", "2020-21"];
+
 export const THRESHOLDS = {
   pts: [20, 25, 30],
   fg3m: [1, 2, 3, 4],
@@ -20,6 +22,28 @@ const COMBO_PARTS = {
 
 const byDateDesc = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+export function inferSeason(dateStr) {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return "";
+  const [y, m] = dateStr.split("-").map(Number);
+  const startYear = m >= 10 ? y : y - 1;
+  return `${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`;
+}
+
+export function filterBySeason(games, season) {
+  if (!season || season === "all") return games;
+  return games.filter((g) => (g.season || inferSeason(g.date)) === season);
+}
+
+export function isCrossSeason(games) {
+  const seasons = new Set();
+  for (const g of games) {
+    const s = g.season || inferSeason(g.date);
+    if (s) seasons.add(s);
+    if (seasons.size > 1) return true;
+  }
+  return false;
+}
 
 export function statValue(game, stat) {
   if (!game) return null;
@@ -171,8 +195,8 @@ export function teamRows(teamGames, window) {
 }
 
 const FIELDS = {
-  player: ["player", "team", "date", "opponent", "ha", "minutes", "pts", "fg3m", "fg3a", "reb", "ast", "dnp", "notes", "verified", "source"],
-  team: ["team", "date", "opponent", "ha", "pts", "oppPts", "verified", "source"],
+  player: ["player", "team", "date", "opponent", "ha", "minutes", "pts", "fg3m", "fg3a", "reb", "ast", "dnp", "notes", "verified", "source", "season"],
+  team: ["team", "date", "opponent", "ha", "pts", "oppPts", "verified", "source", "season"],
 };
 const NUMERIC = { player: ["minutes", "pts", "fg3m", "fg3a", "reb", "ast"], team: ["pts", "oppPts"] };
 const REQUIRED_NUM = { player: [], team: ["pts", "oppPts"] };
@@ -225,6 +249,7 @@ export function parseCSV(text, kind) {
     for (const fld of required) if (!NUMERIC[kind].includes(fld) && !rec[fld]) { errors.push(`Line ${line}: ${fld} is required`); bad = true; }
     if (rec.date && !/^\d{4}-\d{2}-\d{2}$/.test(rec.date)) { errors.push(`Line ${line}: date "${rec.date}" must be YYYY-MM-DD`); bad = true; }
     if (rec.ha && !/^[HA]$/.test(rec.ha)) { errors.push(`Line ${line}: ha must be H or A`); bad = true; }
+    if (!rec.season && rec.date) rec.season = inferSeason(rec.date);
     if (!bad) records.push(rec);
   }
   return { records, errors };

@@ -21,12 +21,15 @@ create table if not exists public.player_games (
   notes text not null default '',
   verified boolean not null default true,
   source text not null default 'BALLDONTLIE',
+  season text not null default '2026-27',
   updated_at timestamptz not null default now(),
   unique (player, date)
 );
 
+alter table public.player_games add column if not exists season text not null default '2026-27';
 create index if not exists idx_player_games_player_date on public.player_games (player, date desc);
 create index if not exists idx_player_games_date on public.player_games (date desc);
+create index if not exists idx_player_games_season on public.player_games (season);
 
 -- 2. Team game logs (auditable source for team scoring & defensive ranks)
 create table if not exists public.team_games (
@@ -39,11 +42,14 @@ create table if not exists public.team_games (
   opp_pts integer not null,
   verified boolean not null default true,
   source text not null default 'BALLDONTLIE',
+  season text not null default '2026-27',
   updated_at timestamptz not null default now(),
   unique (team, date)
 );
 
+alter table public.team_games add column if not exists season text not null default '2026-27';
 create index if not exists idx_team_games_team_date on public.team_games (team, date desc);
+create index if not exists idx_team_games_season on public.team_games (season);
 
 -- 3. Tonight's slate & sportsbook prop lines
 create table if not exists public.slate_props (

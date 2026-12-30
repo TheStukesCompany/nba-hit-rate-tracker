@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { fetchEspnFallback } from "./lib/providers.mjs";
+import { DECADE_SEASONS, fetchEspnFallback, inferSeasonFromDate } from "./lib/providers.mjs";
 import { checkRateLimit, getClientIp, resolveUserTier, enforceFreeTierPayload } from "./lib/security.mjs";
 import { reportError } from "./lib/telemetry.mjs";
 
@@ -9,7 +9,7 @@ function mapPlayerRow(r) {
     ha: r.ha || "", minutes: r.minutes != null ? Number(r.minutes) : null,
     pts: r.pts, fg3m: r.fg3m, fg3a: r.fg3a, reb: r.reb, ast: r.ast,
     dnp: Boolean(r.dnp), notes: r.notes || "", verified: Boolean(r.verified),
-    source: r.source || "Database",
+    source: r.source || "Database", season: r.season || inferSeasonFromDate(r.date),
   };
 }
 
@@ -17,7 +17,7 @@ function mapTeamRow(r) {
   return {
     team: r.team, date: r.date, opponent: r.opponent || "", ha: r.ha || "",
     pts: r.pts, oppPts: r.opp_pts, verified: Boolean(r.verified),
-    source: r.source || "Database",
+    source: r.source || "Database", season: r.season || inferSeasonFromDate(r.date),
   };
 }
 
@@ -48,6 +48,9 @@ export default async (req) => {
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
   const stripeConfigured = Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_PRO_PRICE_ID);
 
+  const reqUrl = req?.url ? new URL(req.url) : null;
+  const requestedSeason = reqUrl?.searchParams.get("season") || "all";
+
   let tier = { userId: null, plan: "free", subscriptionStatus: "inactive" };
   let playerGames = [];
   let teamGames = [];
@@ -60,6 +63,8 @@ export default async (req) => {
     stripeConfigured,
     tier: "free",
     truncated: false,
+    season: requestedSeason,
+    availableSeasons: DECADE_SEASONS,
     errors: [],
   };
 
@@ -68,9 +73,16 @@ export default async (req) => {
       const sb = createClient(supabaseUrl, supabaseKey);
       tier = await resolveUserTier(req, sb);
 
+      let pgQuery = sb.from("player_games").select("*").order("date", { ascending: false }).limit(2000);
+      let tgQuery = sb.from("team_games").select("*").order("date", { ascending: false }).limit(1000);
+      if (requestedSeason && requestedSeason !== "all") {
+        pgQuery = pgQuery.eq("season", requestedSeason);
+        tgQuery = tgQuery.eq("season", requestedSeason);
+      }
+
       const [pgRes, tgRes, slRes, syncRes] = await Promise.all([
-        sb.from("player_games").select("*").order("date", { ascending: false }).limit(2000),
-        sb.from("team_games").select("*").order("date", { ascending: false }).limit(1000),
+        pgQuery,
+        tgQuery,
         sb.from("slate_props").select("*").order("game_date", { ascending: false }).limit(500),
         sb.from("sync_runs").select("*").order("ran_at", { ascending: false }).limit(1),
       ]);

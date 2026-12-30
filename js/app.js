@@ -1,7 +1,7 @@
 import {
-  THRESHOLDS, appearances, windowGames, hitRate, formatRate, sampleLabel,
+  THRESHOLDS, DECADE_SEASONS, appearances, windowGames, hitRate, formatRate, sampleLabel,
   playerRows, teamRows, parseCSV, consistency, filterGames, opponentDefenseRanks,
-  currentStreak, heatTier, statValue
+  currentStreak, heatTier, statValue, filterBySeason, isCrossSeason
 } from './engine.js';
 import { SEED } from './data.js';
 import { renderBarChart } from './charts.js';
@@ -57,6 +57,7 @@ function state() {
 
 const ui = {
   tab: 'slate',
+  season: 'all',
   window: 5,
   search: '',
   ha: '',
@@ -96,6 +97,14 @@ const winSelect = (id, val) => {
   const pro = auth.isPro();
   return `<select id="${id}">${[[5, 'Last 5'], [10, 'Last 10'], [20, 'Last 20'], ['season', 'Season']]
     .map(([v, l]) => `<option value="${v}" ${String(v) === String(val) ? 'selected' : ''}>${l}${!pro && PRO_WINDOWS.has(v) ? ' (Pro)' : ''}</option>`).join('')}</select>`;
+};
+const seasonSelect = (id = 'seasonSel', val = ui.season) => {
+  const pro = auth.isPro();
+  const opts = [['all', 'All 2020s (Decade)'], ...DECADE_SEASONS.map((s) => [s, `${s} Season`])];
+  return `<select id="${id}">${opts.map(([v, l]) => {
+    const locked = !pro && v !== '2026-27';
+    return `<option value="${v}" ${v === val ? 'selected' : ''}>${l}${locked ? ' (Pro)' : ''}</option>`;
+  }).join('')}</select>`;
 };
 const parseWin = (v) => (v === 'season' ? 'season' : Number(v));
 
@@ -229,8 +238,11 @@ function viewSlate(s) {
   }
 
   const q = ui.search.trim().toLowerCase();
+  const seasonPlayerGames = filterBySeason(s.playerGames, ui.season);
+  const seasonTeamGames = filterBySeason(s.teamGames, ui.season);
+  const defRanksMap = opponentDefenseRanks(seasonTeamGames);
   let enriched = rows.map((r) => {
-    let apps = appearances(s.playerGames, r.player);
+    let apps = appearances(seasonPlayerGames, r.player);
     if (ui.ha) apps = filterGames(apps, { ha: ui.ha });
     const m = r.effMarket;
     const T = r.effLine;
@@ -240,8 +252,9 @@ function viewSlate(s) {
     const l20 = pro ? hitRate(windowGames(apps, 20), m, T, dir) : null;
     const season = pro ? hitRate(apps, m, T, dir) : null;
     const streak = currentStreak(apps, m, T, dir);
-    const def = r.opponent ? defRanks[r.opponent] : null;
-    return { ...r, l5, l10, l20, season, streak, def, gp: apps.length };
+    const def = r.opponent ? defRanksMap[r.opponent] : null;
+    const cross = ui.season === 'all' && isCrossSeason(apps);
+    return { ...r, l5, l10, l20, season, streak, def, gp: apps.length, cross };
   });
 
   if (q) enriched = enriched.filter((r) => r.player.toLowerCase().includes(q) || (r.team || '').toLowerCase().includes(q) || (r.game || '').toLowerCase().includes(q));
@@ -267,6 +280,7 @@ function viewSlate(s) {
 
   const controls = `
     <div class="controls">
+      ${seasonSelect('seasonSel', ui.season)}
       <select id="sMarket">${mkOpts}</select>
       <select id="sT">${tOpts}</select>
       <select id="sDir">
@@ -321,7 +335,7 @@ function viewSlate(s) {
             const lineLabel = `${SHORT_MARKETS[r.effMarket] || r.effMarket} ${ui.sDir === 'under' ? 'U' : 'O'} ${r.effLine}${r.bookmaker ? ` · ${esc(r.bookmaker)}` : ''}`;
             return `
               <tr class="${rowCls}">
-                <td>${playerButton(r.player)} <span class="muted">${esc(r.team)}</span></td>
+                <td>${playerButton(r.player)} <span class="muted">${esc(r.team)}</span>${r.cross ? badge('def', 'Cross-Season') : ''}</td>
                 <td>${esc(r.game)} ${r.ha ? `<span class="muted">(${esc(r.ha)})</span>` : ''}${defTxt}</td>
                 <td><strong>${lineLabel}</strong></td>
                 ${heatCell(r.l5)}
@@ -342,7 +356,8 @@ function viewMaster(s) {
   const visibleMarkets = pro ? Object.keys(SHORT_MARKETS) : ['pts', 'fg3m', 'reb', 'ast'];
   const cols = visibleMarkets.flatMap((m) => THRESHOLDS[m].map((t) => [`${m}_${t}`, `${SHORT_MARKETS[m]} ${t}+`]));
   const filters = ui.ha ? { ha: ui.ha } : null;
-  let rows = playerRows(s.playerGames, ui.window, filters);
+  const seasonGames = filterBySeason(s.playerGames, ui.season);
+  let rows = playerRows(seasonGames, ui.window, filters);
   const q = ui.search.trim().toLowerCase();
   if (q) rows = rows.filter((r) => r.player.toLowerCase().includes(q) || (r.team || '').toLowerCase().includes(q));
   if (ui.favOnly) rows = rows.filter((r) => auth.favorites.has(r.player));
@@ -371,6 +386,7 @@ function viewMaster(s) {
 
   return `
     <div class="controls">
+      ${seasonSelect('seasonSel', ui.season)}
       ${winSelect('win', ui.window)}
       <select id="haFilter">
         <option value="">All Games</option>
@@ -384,7 +400,7 @@ function viewMaster(s) {
 }
 
 function viewTeam(s) {
-  const rows = teamRows(s.teamGames, ui.teamWindow);
+  const rows = teamRows(filterBySeason(s.teamGames, ui.season), ui.teamWindow);
   const body = rows.length ? `
     <div class="tablewrap"><table><thead><tr>
       <th>Rank</th><th>Team</th><th>GP</th><th>Sample</th>
@@ -404,16 +420,17 @@ function viewTeam(s) {
     </tbody></table></div>`
     : empty('Team scoring data unavailable. Refresh Live Data or import team game CSVs.');
 
-  return `<div class="controls">${winSelect('teamWin', ui.teamWindow)}<span class="muted">Hit rates computed from individual final scores, never inferred from PPG. Def Rank #1 = lowest Opp PPG.</span></div>${body}`;
+  return `<div class="controls">${seasonSelect('seasonSel', ui.season)}${winSelect('teamWin', ui.teamWindow)}<span class="muted">Hit rates computed from individual final scores, never inferred from PPG. Def Rank #1 = lowest Opp PPG.</span></div>${body}`;
 }
 
 function viewCons(s) {
   const pro = auth.isPro();
   const m = ui.cMarket;
   if (!THRESHOLDS[m].includes(ui.cT)) ui.cT = THRESHOLDS[m][0];
-  const pool = s.playerGames.filter((g) => !g.dnp);
+  const seasonGames = filterBySeason(s.playerGames, ui.season);
+  const pool = seasonGames.filter((g) => !g.dnp);
   const players = [...new Set(pool.map((g) => g.player))];
-  const windowed = players.flatMap((p) => windowGames(appearances(s.playerGames, p), ui.cWindow));
+  const windowed = players.flatMap((p) => windowGames(appearances(seasonGames, p), ui.cWindow));
   const list = consistency(windowed, m, ui.cT, ui.cMin, ui.cDir);
 
   const body = list.length ? `
@@ -429,6 +446,7 @@ function viewCons(s) {
 
   return `
     <div class="controls">
+      ${seasonSelect('seasonSel', ui.season)}
       <select id="cMarket">${Object.entries(MARKETS).map(([k, l]) => `<option value="${k}" ${k === m ? 'selected' : ''}>${l}${!pro && PRO_MARKETS.has(k) ? ' (Pro)' : ''}</option>`).join('')}</select>
       <select id="cT">${THRESHOLDS[m].map((t) => `<option ${t === ui.cT ? 'selected' : ''}>${t}</option>`).join('')}</select>
       <select id="cDir">
@@ -473,6 +491,7 @@ function viewLog(s) {
 }
 
 let importMsg = '';
+let backfillMsg = '';
 function viewImport() {
   return `
     <div class="card">
@@ -480,6 +499,14 @@ function viewImport() {
         <button class="btn btn-primary" id="refreshLiveBtn">Refresh Live NBA Data</button>
         <span class="muted">Fetches latest completed box scores &amp; today's slate via <code>/api/data</code>.</span>
       </div>
+    </div>
+    <div class="card">
+      <div class="controls">
+        <select id="backfillSeasonSel">${DECADE_SEASONS.map((s) => `<option value="${s}">${s} Season</option>`).join('')}</select>
+        <button class="btn" id="backfillBtn">Load Decade Season Data (2020–2026)</button>
+        <span class="muted">Pulls real historical games for the selected season via BALLDONTLIE / ESPN Public Feed.</span>
+      </div>
+      <div id="backfillMsg">${backfillMsg}</div>
     </div>
     <div class="card">
       <div class="controls">
@@ -699,7 +726,8 @@ function render() {
 
 async function fetchLiveData() {
   try {
-    const res = await fetch('/api/data', { headers: auth.getAuthHeaders() });
+    const url = `/api/data?season=${encodeURIComponent(ui.season || 'all')}`;
+    const res = await fetch(url, { headers: auth.getAuthHeaders() });
     if (res.ok) {
       const json = await res.json();
       if (json && (json.playerGames || json.teamGames || json.slate)) {
@@ -736,6 +764,15 @@ document.querySelector('.footer-links').addEventListener('click', (e) => {
 const view = document.getElementById('view');
 view.addEventListener('change', (e) => {
   const id = e.target.id, val = e.target.value;
+  if (id === 'seasonSel') {
+    if (!auth.isPro() && val !== '2026-27') {
+      openPricingModal('2020s Decade & historical season filters are part of Ball Up Top Pro.');
+      return render();
+    }
+    ui.season = val;
+    fetchLiveData();
+    return;
+  }
   if (id === 'win') { const w = parseWin(val); if (!enforceProWindow(w)) return render(); ui.window = w; }
   else if (id === 'haFilter') { if (val && !auth.isPro()) { openPricingModal('Home/Away splits are part of Ball Up Top Pro.'); return render(); } ui.ha = val; }
   else if (id === 'favOnly') ui.favOnly = e.target.checked;
@@ -796,6 +833,28 @@ view.addEventListener('click', async (e) => {
   if (e.target.closest('[data-upgrade]')) { openPricingModal(); return; }
   if (e.target.id === 'impBtn') doImport();
   if (e.target.id === 'refreshLiveBtn') { await fetchLiveData(); }
+  if (e.target.id === 'backfillBtn') {
+    const season = document.getElementById('backfillSeasonSel')?.value || '2023-24';
+    backfillMsg = '<div class="muted">Loading historical season data…</div>';
+    render();
+    try {
+      const res = await fetch('/api/backfill-season', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...auth.getAuthHeaders() },
+        body: JSON.stringify({ season }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      if (json.playerGames?.length) imported.playerGames = mergeBy(imported.playerGames, json.playerGames, pKey);
+      if (json.teamGames?.length) imported.teamGames = mergeBy(imported.teamGames, json.teamGames, tKey);
+      saveImported();
+      backfillMsg = `<div class="ok">Loaded ${json.counts?.playerGames || 0} player games &amp; ${json.counts?.teamGames || 0} team games for ${esc(season)} (${esc(json.provider)}).</div>`;
+    } catch (err) {
+      backfillMsg = `<div class="errors">Historical load failed: ${esc(err.message)}</div>`;
+    }
+    render();
+    return;
+  }
   if (e.target.id === 'clearBtn' && confirm('Clear all imported data from this browser?')) {
     imported = { playerGames: [], teamGames: [] };
     localStorage.removeItem(LS_KEY);

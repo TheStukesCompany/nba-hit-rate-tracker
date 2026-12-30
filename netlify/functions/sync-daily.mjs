@@ -69,7 +69,7 @@ export default async (req) => {
             player: g.player, team: g.team, date: g.date, opponent: g.opponent,
             ha: g.ha, minutes: g.minutes, pts: g.pts, fg3m: g.fg3m, fg3a: g.fg3a,
             reb: g.reb, ast: g.ast, dnp: g.dnp, notes: g.notes,
-            verified: g.verified, source: g.source,
+            verified: g.verified, source: g.source, season: g.season || "2026-27",
           })),
           { onConflict: "player,date" }
         );
@@ -80,6 +80,7 @@ export default async (req) => {
           teamGames.map((g) => ({
             team: g.team, date: g.date, opponent: g.opponent, ha: g.ha,
             pts: g.pts, opp_pts: g.oppPts, verified: g.verified, source: g.source,
+            season: g.season || "2026-27",
           })),
           { onConflict: "team,date" }
         );

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { checkRateLimit, resetRateLimits, enforceFreeTierPayload } from "../netlify/functions/lib/security.mjs";
 import { processStripeEvent } from "../netlify/functions/stripe-webhook.mjs";
 import configHandler from "../netlify/functions/config.mjs";
+import backfillHandler from "../netlify/functions/backfill-season.mjs";
+import { seasonStartYear } from "../netlify/functions/lib/providers.mjs";
 
 test("checkRateLimit allows up to limit then blocks with retryAfter", () => {
   resetRateLimits();
@@ -91,4 +93,17 @@ test("config handler returns Ball Up Top runtime config", async () => {
   assert.equal(json.proPrice, "$9.99/mo");
   assert.ok("plausibleDomain" in json);
   assert.ok("gaMeasurementId" in json);
+});
+
+test("seasonStartYear and backfill-season validation", async () => {
+  assert.equal(seasonStartYear("2023-24"), 2023);
+  assert.equal(seasonStartYear("bad"), null);
+
+  const req = new Request("http://localhost/api/backfill-season", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ season: "1995-96" }),
+  });
+  const res = await backfillHandler(req);
+  assert.equal(res.status, 400);
 });

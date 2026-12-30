@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  THRESHOLDS, appearances, windowGames, hitRate, formatRate, sampleLabel,
+  THRESHOLDS, DECADE_SEASONS, appearances, windowGames, hitRate, formatRate, sampleLabel,
   playerRows, teamRows, parseCSV, consistency, statValue, filterGames,
-  opponentDefenseRanks, currentStreak, heatTier
+  opponentDefenseRanks, currentStreak, heatTier, inferSeason, filterBySeason, isCrossSeason
 } from "../js/engine.js";
 import { SEED } from "../js/data.js";
 
@@ -161,4 +161,23 @@ test("seed is rebounds-only, unverified", () => {
   assert.equal(formatRate(sab.rates.reb_15), "3/5 (60%)");
   assert.ok(sab.unverified);
   assert.equal(SEED.teamGames.length, 0);
+});
+
+test("decade seasons, inferSeason, filterBySeason, isCrossSeason", () => {
+  assert.equal(DECADE_SEASONS[0], "2026-27");
+  assert.equal(DECADE_SEASONS[DECADE_SEASONS.length - 1], "2020-21");
+  assert.equal(inferSeason("2023-10-24"), "2023-24");
+  assert.equal(inferSeason("2024-04-14"), "2023-24");
+  assert.equal(inferSeason("2020-12-25"), "2020-21");
+  assert.equal(inferSeason("bad"), "");
+
+  const g1 = g("A", "2024-03-01", { pts: 25 });
+  const g2 = g("A", "2025-03-01", { pts: 30 });
+  assert.equal(filterBySeason([g1, g2], "2023-24").length, 1);
+  assert.equal(filterBySeason([g1, g2], "all").length, 2);
+  assert.equal(isCrossSeason([g1, g2]), true);
+  assert.equal(isCrossSeason([g1]), false);
+
+  const csv = parseCSV("player,team,date,pts\nA,DEN,2022-11-15,28\n", "player");
+  assert.equal(csv.records[0].season, "2022-23");
 });
