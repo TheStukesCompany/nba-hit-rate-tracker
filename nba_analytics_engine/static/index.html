@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NBA Analytics Engine — BALLDONTLIE ALL-STAR</title>
+  <style>
+    :root { --bg:#090c12; --panel:#111622; --panel2:#161d2d; --line:#1f2738; --text:#eef2f7; --muted:#8f9bb3; --acc:#f97316; --ok:#10b981; --warn:#f59e0b; --bad:#ef4444; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,-apple-system,sans-serif; }
+    header { background:var(--panel); border-bottom:1px solid var(--line); padding:12px 18px; position:sticky; top:0; z-index:10; }
+    h1 { margin:0 0 4px; font-size:18px; }
+    .sub { font-size:12px; color:var(--muted); margin-bottom:10px; }
+    nav { display:flex; flex-wrap:wrap; gap:5px; }
+    nav button { background:none; border:1px solid var(--line); color:var(--muted); padding:6px 10px; border-radius:7px; cursor:pointer; font-size:12px; }
+    nav button.active { background:var(--acc); color:#090c12; border-color:var(--acc); font-weight:700; }
+    main { padding:16px 18px; max-width:1400px; margin:0 auto; }
+    .controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
+    select,input,button.btn { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:6px 10px; font:inherit; }
+    button.btn-primary { background:var(--acc); color:#090c12; border-color:var(--acc); font-weight:700; cursor:pointer; }
+    .card { background:var(--panel); border:1px solid var(--line); border-radius:9px; padding:12px; margin-bottom:12px; }
+    .tablewrap { overflow-x:auto; border:1px solid var(--line); border-radius:9px; background:var(--panel); }
+    table { width:100%; border-collapse:collapse; white-space:nowrap; }
+    th,td { padding:7px 10px; border-bottom:1px solid var(--line); text-align:left; }
+    th { background:var(--panel2); color:var(--muted); font-size:12px; }
+    td.num { text-align:right; font-variant-numeric:tabular-nums; }
+    .pos { color:var(--ok); } .neg { color:var(--bad); } .muted { color:var(--muted); font-size:12px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin-bottom:12px; }
+    .statbox { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:10px; }
+    .statbox .l { font-size:11px; color:var(--muted); text-transform:uppercase; }
+    .statbox .v { font-size:18px; font-weight:700; }
+    .empty { text-align:center; padding:24px; color:var(--muted); border:1px dashed var(--line); border-radius:9px; }
+    .link { background:none; border:none; color:var(--text); font:inherit; font-weight:600; cursor:pointer; padding:0; }
+    .link:hover { color:var(--acc); text-decoration:underline; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>NBA Analytics Engine</h1>
+    <div class="sub">Postgame BALLDONTLIE ALL-STAR Pipeline · Primary sync 2:30 AM ET · Reconciliation 6:00 AM ET · Research indicators only</div>
+    <nav id="tabs"></nav>
+  </header>
+  <main id="view"></main>
+
+  <script>
+    const TABS = [
+      ['pts', 'Points'],
+      ['fg3m', 'Three-Pointers'],
+      ['reb', 'Rebounds'],
+      ['ast', 'Assists'],
+      ['team_pts', 'Team Points'],
+      ['stl', 'Steals'],
+      ['blk', 'Blocks'],
+      ['combos', 'Combined Stats'],
+      ['profile', 'Player Profile'],
+      ['hitrates', 'Hit-Rate Analytics'],
+      ['history', 'Historical Comparisons'],
+      ['health', 'Ingestion Health'],
+    ];
+    let state = { tab: 'pts', window: 'l10', comboCat: 'pra', playerId: null, hrStat: 'pts', hrThresh: 20, hrDir: 'over', hrMin: 1, histCat: 'pts' };
+
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    const fmt = (v, d = 1) => v == null ? '—' : Number(v).toFixed(d);
+    const fmtTrend = v => v == null ? '—' : `<span class="${v >= 0 ? 'pos' : 'neg'}">${v >= 0 ? '+' : ''}${Number(v).toFixed(1)}</span>`;
+
+    function renderTabs() {
+      document.getElementById('tabs').innerHTML = TABS.map(([k, l]) =>
+        `<button data-tab="${k}" class="${state.tab === k ? 'active' : ''}">${l}</button>`
+      ).join('');
+    }
+    const winSel = () => `<select id="winSel"><option value="l5" ${state.window==='l5'?'selected':''}>Last 5</option><option value="l10" ${state.window==='l10'?'selected':''}>Last 10</option><option value="season" ${state.window==='season'?'selected':''}>Season</option></select>`;
+
+    async function renderLeaderboard(cat) {
+      const r = await fetch(`/api/leaderboards?category=${cat}&window=${state.window}`);
+      const j = await r.json();
+      const extra = cat === 'combos' ? `<select id="comboSel">${['pra','pr','pa','ra','stocks'].map(c=>`<option value="${c}" ${state.comboCat===c?'selected':''}>${c.toUpperCase()}</option>`).join('')}</select>` : '';
+      const rows = j.rows || [];
+      const body = rows.length ? `<div class="tablewrap"><table><thead><tr><th>#</th><th>Name</th><th>Team</th><th>Avg</th><th>GP</th><th>5v5 Trend</th></tr></thead><tbody>
+        ${rows.map(x => `<tr><td class="num">${x.rank}</td><td>${x.entity_type==='player'?`<button class="link" data-pid="${x.entity_id}">${esc(x.entity_name)}</button>`:esc(x.entity_name)}</td><td>${esc(x.team_abbr||'—')}</td><td class="num"><strong>${fmt(x.value)}</strong></td><td class="num">${x.games_count}</td><td class="num">${fmtTrend(x.trend_5v5)}</td></tr>`).join('')}
+      </tbody></table></div>` : `<div class="empty">No finalized data loaded yet for ${esc(cat)} (${esc(state.window)}). Run ingestion in Ingestion Health tab.</div>`;
+      return `<div class="controls">${winSel()}${extra}<span class="muted">Snapshot: ${esc(j.snapshot_date||'—')}</span></div>${body}`;
+    }
+
+    async function renderProfile() {
+      const pr = await fetch('/api/players?limit=100');
+      const pj = await pr.json();
+      const list = pj.rows || [];
+      if (!list.length) return `<div class="empty">No players in database yet.</div>`;
+      if (!state.playerId) state.playerId = list[0].id;
+      const r = await fetch(`/api/players/${state.playerId}/profile`);
+      const d = await r.json();
+      const s = d.season_stats || {};
+      const l = d.last10 || {};
+      const log = d.game_log || [];
+      return `<div class="controls"><select id="playerSel">${list.map(p=>`<option value="${p.id}" ${p.id==state.playerId?'selected':''}>${esc(p.full_name)} (${esc(p.team_abbr||'—')})</option>`).join('')}</select></div>
+        <div class="grid">
+          <div class="statbox"><div class="l">GP / DNP / Unk</div><div class="v">${s.games_played??0} / ${s.dnp_count??0} / ${s.unknown_count??0}</div></div>
+          <div class="statbox"><div class="l">PTS (L5 / L10 / S)</div><div class="v">${fmt(l.pts_l5)} / ${fmt(l.pts_l10)} / ${fmt(s.pts_avg)}</div></div>
+          <div class="statbox"><div class="l">REB (L5 / L10 / S)</div><div class="v">${fmt(l.reb_l5)} / ${fmt(l.reb_l10)} / ${fmt(s.reb_avg)}</div></div>
+          <div class="statbox"><div class="l">AST (L5 / L10 / S)</div><div class="v">${fmt(l.ast_l5)} / ${fmt(l.ast_l10)} / ${fmt(s.ast_avg)}</div></div>
+          <div class="statbox"><div class="l">3PM (L5 / L10 / S)</div><div class="v">${fmt(l.fg3m_l5)} / ${fmt(l.fg3m_l10)} / ${fmt(s.fg3m_avg)}</div></div>
+          <div class="statbox"><div class="l">PTS Med / Std / Min-Max</div><div class="v" style="font-size:14px">${fmt(l.pts_median)} / ${fmt(l.pts_std)} / ${fmt(l.pts_min,0)}-${fmt(l.pts_max,0)}</div></div>
+        </div>
+        <div class="tablewrap"><table><thead><tr><th>Date</th><th>Matchup</th><th>Status</th><th>MIN</th><th>PTS</th><th>REB</th><th>AST</th><th>3PM</th><th>FG</th><th>FT</th><th>OREB</th><th>DREB</th><th>STL</th><th>BLK</th><th>TOV</th><th>+/-</th></tr></thead><tbody>
+        ${log.map(g=>`<tr><td>${esc(g.game_date)}</td><td>${esc(g.visitor_abbr||'')} @ ${esc(g.home_abbr||'')}</td><td>${esc(g.participation_status)}</td><td class="num">${esc(g.min_str||'—')}</td><td class="num">${g.pts??'—'}</td><td class="num">${g.reb??'—'}</td><td class="num">${g.ast??'—'}</td><td class="num">${g.fg3m??'—'}</td><td class="num">${g.fgm??'—'}/${g.fga??'—'}</td><td class="num">${g.ftm??'—'}/${g.fta??'—'}</td><td class="num">${g.oreb??'—'}</td><td class="num">${g.dreb??'—'}</td><td class="num">${g.stl??'—'}</td><td class="num">${g.blk??'—'}</td><td class="num">${g.tov??'—'}</td><td class="num">${g.plus_minus??'—'}</td></tr>`).join('')}
+        </tbody></table></div>`;
+    }
+
+    async function renderHitRates() {
+      const r = await fetch(`/api/hit-rates?stat=${state.hrStat}&threshold=${state.hrThresh}&direction=${state.hrDir}&window=${state.window}&min_games=${state.hrMin}`);
+      const j = await r.json();
+      const rows = j.rows || [];
+      return `<div class="controls">${winSel()}
+        <select id="hrStat">${['pts','reb','ast','fg3m','stl','blk','tov','pra','pr','pa','ra','stocks'].map(x=>`<option value="${x}" ${state.hrStat===x?'selected':''}>${x.toUpperCase()}</option>`).join('')}</select>
+        <input id="hrThresh" type="number" step="0.5" value="${state.hrThresh}" style="width:76px">
+        <select id="hrDir"><option value="over" ${state.hrDir==='over'?'selected':''}>Over</option><option value="under" ${state.hrDir==='under'?'selected':''}>Under</option></select>
+        <label class="muted">Min GP <input id="hrMin" type="number" min="1" value="${state.hrMin}" style="width:64px"></label>
+        <button class="btn-primary" id="hrGo">Run</button></div>` +
+        (rows.length ? `<div class="tablewrap"><table><thead><tr><th>Player</th><th>Team</th><th>Hit Rate</th><th>Streak</th></tr></thead><tbody>
+          ${rows.map(x=>`<tr><td><button class="link" data-pid="${x.player_id}">${esc(x.player_name)}</button></td><td>${esc(x.team_abbr||'—')}</td><td class="num"><strong>${esc(x.formatted)}</strong></td><td class="num">${x.consecutive_hits}G</td></tr>`).join('')}
+        </tbody></table></div>` : `<div class="empty">No eligible verified games match this threshold.</div>`);
+    }
+
+    async function renderHistory() {
+      const r = await fetch(`/api/leaderboards/history?category=${state.histCat}&window=${state.window}`);
+      const j = await r.json();
+      const rows = j.rows || [];
+      return `<div class="controls">${winSel()}
+        <select id="histCat">${['pts','fg3m','reb','ast','stl','blk','pra','team_pts'].map(c=>`<option value="${c}" ${state.histCat===c?'selected':''}>${c.toUpperCase()}</option>`).join('')}</select></div>` +
+        (rows.length ? `<div class="tablewrap"><table><thead><tr><th>Snapshot</th><th>#</th><th>Name</th><th>Team</th><th>Value</th><th>GP</th></tr></thead><tbody>
+          ${rows.map(x=>`<tr><td>${esc(x.snapshot_date)}</td><td class="num">${x.rank}</td><td>${esc(x.entity_name)}</td><td>${esc(x.team_abbr||'—')}</td><td class="num">${fmt(x.value)}</td><td class="num">${x.games_count}</td></tr>`).join('')}
+        </tbody></table></div>` : `<div class="empty">No historical leaderboard snapshots yet.</div>`);
+    }
+
+    async function renderHealth() {
+      const [hr, lr] = await Promise.all([fetch('/api/health'), fetch('/api/ingestion/logs')]);
+      const h = await hr.json();
+      const logs = (await lr.json()).logs || [];
+      return `<div class="grid">
+          <div class="statbox"><div class="l">API Key Set</div><div class="v">${h.api_key_configured?'Yes':'No'}</div></div>
+          <div class="statbox"><div class="l">Teams / Players</div><div class="v">${h.counts.teams} / ${h.counts.players}</div></div>
+          <div class="statbox"><div class="l">Final Games</div><div class="v">${h.counts.final_games}</div></div>
+          <div class="statbox"><div class="l">Player Stat Rows</div><div class="v">${h.counts.player_game_stats}</div></div>
+          <div class="statbox"><div class="l">Unknown Participation</div><div class="v">${h.counts.unknown_participation}</div></div>
+          <div class="statbox"><div class="l">Snapshots</div><div class="v">${h.counts.leaderboard_snapshots}</div></div>
+        </div>
+        <div class="card"><div class="controls">
+          <button class="btn-primary" id="runDailyBtn">Run Daily Ingestion Now</button>
+          <span class="muted">Schedule (${esc(h.schedule.timezone)}): Primary ${esc(h.schedule.primary_daily)} · Reconcile ${esc(h.schedule.reconciliation)}</span>
+          <span id="ingMsg" class="muted"></span>
+        </div></div>
+        <div class="tablewrap"><table><thead><tr><th>Started</th><th>Job</th><th>Status</th><th>Games</th><th>Stats</th><th>Retries</th><th>Error</th></tr></thead><tbody>
+          ${logs.length ? logs.map(l=>`<tr><td>${esc(l.started_at)}</td><td>${esc(l.job_type)}</td><td>${esc(l.status)}</td><td class="num">${l.games_upserted}</td><td class="num">${l.stats_upserted}</td><td class="num">${l.retries}</td><td class="muted">${esc(l.error_message||'—')}</td></tr>`).join('') : '<tr><td colspan="7" class="muted">No ingestion runs yet.</td></tr>'}
+        </tbody></table></div>`;
+    }
+
+    async function render() {
+      renderTabs();
+      const v = document.getElementById('view');
+      v.innerHTML = '<div class="muted">Loading…</div>';
+      try {
+        if (['pts','fg3m','reb','ast','team_pts','stl','blk'].includes(state.tab)) v.innerHTML = await renderLeaderboard(state.tab);
+        else if (state.tab === 'combos') v.innerHTML = await renderLeaderboard(state.comboCat);
+        else if (state.tab === 'profile') v.innerHTML = await renderProfile();
+        else if (state.tab === 'hitrates') v.innerHTML = await renderHitRates();
+        else if (state.tab === 'history') v.innerHTML = await renderHistory();
+        else if (state.tab === 'health') v.innerHTML = await renderHealth();
+      } catch (e) { v.innerHTML = `<div class="empty">Error: ${esc(e.message)}</div>`; }
+    }
+
+    document.getElementById('tabs').addEventListener('click', e => { if (e.target.dataset.tab) { state.tab = e.target.dataset.tab; render(); } });
+    document.getElementById('view').addEventListener('change', e => {
+      if (e.target.id === 'winSel') state.window = e.target.value;
+      if (e.target.id === 'comboSel') state.comboCat = e.target.value;
+      if (e.target.id === 'playerSel') state.playerId = Number(e.target.value);
+      if (e.target.id === 'histCat') state.histCat = e.target.value;
+      if (e.target.id === 'hrStat') state.hrStat = e.target.value;
+      if (e.target.id === 'hrDir') state.hrDir = e.target.value;
+      render();
+    });
+    document.getElementById('view').addEventListener('click', async e => {
+      const p = e.target.closest('[data-pid]');
+      if (p) { state.playerId = Number(p.dataset.pid); state.tab = 'profile'; render(); return; }
+      if (e.target.id === 'hrGo') { state.hrThresh = Number(document.getElementById('hrThresh').value); state.hrMin = Number(document.getElementById('hrMin').value)||1; render(); }
+      if (e.target.id === 'runDailyBtn') {
+        const msg = document.getElementById('ingMsg'); msg.textContent = 'Running…';
+        const r = await fetch('/api/ingest/daily', { method:'POST', headers:{'Content-Type':'application/json'}, body:'{}' });
+        const j = await r.json(); msg.textContent = `${j.status}: ${j.error || (j.stats_upserted + ' stats')}`;
+        setTimeout(render, 600);
+      }
+    });
+    render();
+  </script>
+</body>
+</html>
