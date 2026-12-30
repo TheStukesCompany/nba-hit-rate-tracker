@@ -351,9 +351,19 @@ async def run_ingestion(
         teams = await bdl.get_teams()
         teams_n = upsert_teams(settings.database_path, teams)
 
+        warnings: list[str] = []
         if sync_rosters:
-            active_players = await bdl.get_active_players()
-            players_n = upsert_players(settings.database_path, active_players, is_active=1)
+            try:
+                active_players = await bdl.get_active_players()
+                players_n = upsert_players(settings.database_path, active_players, is_active=1)
+            except Exception as roster_exc:
+                safe_r_err = redact_secrets(str(roster_exc), settings.bdl_api_key)
+                warnings.append(f"Active roster sync skipped ({safe_r_err}); verify BALLDONTLIE ALL-STAR tier if needed.")
+                try:
+                    fallback_players = await bdl.get_players(max_pages=5)
+                    players_n = upsert_players(settings.database_path, fallback_players, is_active=None)
+                except Exception:
+                    pass
 
         games = await bdl.get_games(start_date=start_d, end_date=end_d, seasons=[target_season])
         games_n, final_ids = upsert_games(settings.database_path, games)
@@ -369,13 +379,15 @@ async def run_ingestion(
         derived = rebuild_derived_tables(settings.database_path, target_season, snapshot_date=end_d)
         snaps_n = derived["leaderboard_snapshots"] + derived["hit_rate_history"]
 
+        final_status = "partial" if warnings else "success"
+        warn_msg = "; ".join(warnings) if warnings else None
         _finish_log(
-            settings.database_path, log_id, "success",
-            teams_n, players_n, games_n, stats_n, snaps_n, bdl.retry_count, None,
+            settings.database_path, log_id, final_status,
+            teams_n, players_n, games_n, stats_n, snaps_n, bdl.retry_count, warn_msg,
         )
         return {
             "log_id": log_id,
-            "status": "success",
+            "status": final_status,
             "job_type": job_type,
             "season": target_season,
             "start_date": start_d,
@@ -386,6 +398,7 @@ async def run_ingestion(
             "stats_upserted": stats_n,
             "derived": derived,
             "retries": bdl.retry_count,
+            "warnings": warnings,
         }
     except Exception as exc:
         safe_err = redact_secrets(str(exc), settings.bdl_api_key)
