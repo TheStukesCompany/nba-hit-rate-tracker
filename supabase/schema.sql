@@ -25,11 +25,13 @@ create table if not exists public.player_games (
   verified boolean not null default true,
   source text not null default 'BALLDONTLIE',
   season text not null default '2026-27',
+  sport text not null default 'nba',
   updated_at timestamptz not null default now(),
   unique (player, date)
 );
 
 alter table public.player_games add column if not exists season text not null default '2026-27';
+alter table public.player_games add column if not exists sport text not null default 'nba';
 alter table public.player_games add column if not exists stl integer;
 alter table public.player_games add column if not exists blk integer;
 alter table public.player_games add column if not exists tov integer;
@@ -49,11 +51,13 @@ create table if not exists public.team_games (
   verified boolean not null default true,
   source text not null default 'BALLDONTLIE',
   season text not null default '2026-27',
+  sport text not null default 'nba',
   updated_at timestamptz not null default now(),
   unique (team, date)
 );
 
 alter table public.team_games add column if not exists season text not null default '2026-27';
+alter table public.team_games add column if not exists sport text not null default 'nba';
 create index if not exists idx_team_games_team_date on public.team_games (team, date desc);
 create index if not exists idx_team_games_season on public.team_games (season);
 
@@ -75,9 +79,12 @@ create table if not exists public.slate_props (
   status text not null default 'available',
   notes text not null default '',
   source text not null default 'The Odds API',
+  sport text not null default 'nba',
   updated_at timestamptz not null default now(),
   unique (game_date, player, market, bookmaker)
 );
+
+alter table public.slate_props add column if not exists sport text not null default 'nba';
 
 create index if not exists idx_slate_props_date on public.slate_props (game_date desc);
 
@@ -97,12 +104,75 @@ create table if not exists public.sync_runs (
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   email text,
-  plan text not null default 'free' check (plan in ('free', 'pro')),
+  plan text not null default 'free' check (plan in ('free', 'pro', 'sharp')),
   stripe_customer_id text,
   stripe_subscription_id text,
   subscription_status text not null default 'inactive',
   updated_at timestamptz not null default now()
 );
+
+-- Canonical players identity table (prevents cross-provider name collisions)
+create table if not exists public.players (
+  id uuid primary key default gen_random_uuid(),
+  canonical_name text not null,
+  display_name text not null,
+  sport text not null default 'nba',
+  team text not null default '',
+  position text not null default '',
+  external_ids jsonb not null default '{}'::jsonb,
+  aliases text[] not null default '{}',
+  updated_at timestamptz not null default now(),
+  unique (canonical_name, sport)
+);
+
+-- Historical odds snapshots (opening vs current line movement)
+create table if not exists public.odds_snapshots (
+  id uuid primary key default gen_random_uuid(),
+  game_date date not null default current_date,
+  sport text not null default 'nba',
+  player text not null,
+  market text not null,
+  bookmaker text not null,
+  line numeric,
+  over_odds integer,
+  under_odds integer,
+  captured_at timestamptz not null default now()
+);
+create index if not exists idx_odds_snapshots_lookup on public.odds_snapshots (game_date, player, market, captured_at desc);
+
+-- Server-side hit-rate aggregation RPC (scales beyond 2,000-row client limit)
+create or replace function public.get_player_hit_rates(
+  p_season text default 'all',
+  p_sport text default 'nba',
+  p_limit integer default 200
+)
+returns table (
+  player text,
+  team text,
+  gp bigint,
+  pts_avg numeric,
+  reb_avg numeric,
+  ast_avg numeric,
+  fg3m_avg numeric
+)
+language sql
+stable
+as $$
+  select
+    pg.player,
+    max(pg.team) as team,
+    count(*) filter (where not pg.dnp) as gp,
+    round(avg(pg.pts) filter (where not pg.dnp), 1) as pts_avg,
+    round(avg(pg.reb) filter (where not pg.dnp), 1) as reb_avg,
+    round(avg(pg.ast) filter (where not pg.dnp), 1) as ast_avg,
+    round(avg(pg.fg3m) filter (where not pg.dnp), 1) as fg3m_avg
+  from public.player_games pg
+  where pg.sport = p_sport
+    and (p_season = 'all' or pg.season = p_season)
+  group by pg.player
+  order by gp desc, pts_avg desc nulls last
+  limit p_limit;
+$$;
 
 -- Auto-create profile on user signup
 create or replace function public.handle_new_user()

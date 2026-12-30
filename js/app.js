@@ -1,10 +1,13 @@
 import {
   THRESHOLDS, DECADE_SEASONS, appearances, windowGames, hitRate, formatRate, sampleLabel,
   playerRows, teamRows, parseCSV, consistency, filterGames, opponentDefenseRanks,
-  currentStreak, heatTier, statValue, filterBySeason, isCrossSeason, per36, hotTrends
+  currentStreak, heatTier, statValue, filterBySeason, isCrossSeason, per36, hotTrends,
+  americanToImpliedProb, noVigProb, edgePct, bestLineAcrossBooks, teammateSplit,
+  sgpCorrelation, parseQueryFilter
 } from './engine.js';
 import { SEED } from './data.js';
 import { renderBarChart } from './charts.js';
+import { downloadPropShareCard } from './sharecard.js';
 import { AuthClient } from './auth.js';
 import { NBA_TEAMS } from './teams.js';
 
@@ -84,6 +87,7 @@ const ui = {
   sHideOut: true,
   sSort: 'l5',
   sSortDir: 'desc',
+  nlpQuery: '',
   tWindow: 5,
   tMinPct: 70,
   tMinN: 3,
@@ -96,10 +100,15 @@ const ui = {
   modalThreshold: 20,
   modalWindow: 10,
   modalDir: 'over',
+  modalMinMin: 0,
+  modalRest: '',
+  modalTeammate: '',
+  modalTeammateMode: 'without',
 };
 
 const TABS = {
   slate: "Tonight's Slate",
+  ev: '+EV & Edge',
   trends: 'Hot Trends & Slip',
   master: 'Player Master Table',
   team: 'Team Scoring',
@@ -160,8 +169,9 @@ function renderHeaderStatus() {
 
   const pb = document.getElementById('planBadge');
   const pro = auth.isPro();
+  const sharp = auth.isSharp();
   pb.className = pro ? 'pill pill-pro' : 'pill';
-  pb.textContent = pro ? (auth.profile?.plan === 'pro' ? 'Pro' : 'Pro (Demo)') : 'Free';
+  pb.textContent = sharp ? (auth.profile?.plan === 'sharp' ? 'Sharp' : 'Sharp (Demo)') : pro ? 'Pro' : 'Free';
 
   const dunning = document.getElementById('dunningBanner');
   if (dunning) {
@@ -178,7 +188,7 @@ function renderHeaderStatus() {
   authBtn.textContent = auth.user ? (auth.user.email || 'Account') : 'Sign In';
 
   const upgBtn = document.getElementById('upgradeBtn');
-  upgBtn.textContent = pro ? 'Manage Plan' : `Upgrade Pro · ${auth.config.proPrice || '$1/mo'}`;
+  upgBtn.textContent = pro ? 'Manage Plan' : `Start 7-Day Free Trial · ${auth.config.proPrice || '$24/mo'}`;
 }
 
 function initAnalytics() {
@@ -226,15 +236,39 @@ function viewSlate(s) {
   const pro = auth.isPro();
   const defRanks = opponentDefenseRanks(s.teamGames);
 
-  // Build slate rows: use live slate if present, otherwise derive research board from available player games
+  const aff = auth.config.affiliates || {};
+  const bookLinksHtml = [
+    ['DK', aff.draftkings],
+    ['FD', aff.fanduel],
+    ['PP', aff.prizepicks],
+    ['UD', aff.underdog],
+  ].filter(([, url]) => url).map(([lbl, url]) => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="badge def" style="text-decoration:none;margin-left:3px">${lbl}</a>`).join('');
+
+  // Group multi-book slate rows by player|market when live odds are present
   let rows = [];
   const usingFallbackBoard = !s.slate.length;
   if (s.slate.length) {
-    rows = s.slate.map((item) => {
+    const grouped = new Map();
+    for (const item of s.slate) {
+      const m = item.line != null ? item.market : ui.sMarket;
+      const key = `${item.player}|${m}`;
+      const list = grouped.get(key) || [];
+      list.push(item);
+      grouped.set(key, list);
+    }
+    for (const list of grouped.values()) {
+      const bestInfo = bestLineAcrossBooks(list, ui.sDir);
+      const item = bestInfo?.best || list[0];
       const m = item.line != null ? item.market : ui.sMarket;
       const T = item.line != null ? item.line : ui.sT;
-      return { ...item, effMarket: m, effLine: T };
-    });
+      rows.push({
+        ...item,
+        effMarket: m,
+        effLine: T,
+        booksCount: bestInfo?.booksCount || 1,
+        lineDiscrepancy: bestInfo?.lineDiscrepancy || 0,
+      });
+    }
   } else {
     const players = [...new Set(s.playerGames.map((g) => g.player))];
     rows = players.map((p) => {
@@ -248,6 +282,8 @@ function viewSlate(s) {
         ha: latest?.ha || '',
         effMarket: ui.sMarket,
         effLine: ui.sT,
+        booksCount: 0,
+        lineDiscrepancy: 0,
         status: 'available',
         notes: 'No live slate loaded; showing latest player game-log benchmark.',
       };
@@ -271,7 +307,14 @@ function viewSlate(s) {
     const streak = currentStreak(apps, m, T, dir);
     const def = r.opponent ? defRanksMap[r.opponent] : null;
     const cross = ui.season === 'all' && isCrossSeason(apps);
-    return { ...r, l5, l10, l20, season, streak, def, gp: apps.length, cross };
+
+    const oddsVal = dir === 'under' ? r.underOdds : r.overOdds;
+    const nv = noVigProb(r.overOdds, r.underOdds);
+    const implied = nv ? (dir === 'under' ? nv.under : nv.over) : americanToImpliedProb(oddsVal);
+    const refPct = l10?.pct ?? l5.pct;
+    const edge = edgePct(refPct, implied);
+
+    return { ...r, l5, l10, l20, season, streak, def, gp: apps.length, cross, oddsVal, implied, edge };
   });
 
   if (q) enriched = enriched.filter((r) => r.player.toLowerCase().includes(q) || (r.team || '').toLowerCase().includes(q) || (r.game || '').toLowerCase().includes(q));
@@ -317,6 +360,8 @@ function viewSlate(s) {
       <label class="muted"><input type="checkbox" id="favOnly" ${ui.favOnly ? 'checked' : ''}> Watchlist</label>
       <label class="muted"><input type="checkbox" id="sHideOut" ${ui.sHideOut ? 'checked' : ''}> Hide Out</label>
       <input id="search" placeholder="Search player, team, matchup…" value="${esc(ui.search)}">
+      <input id="nlpInput" placeholder="Smart screener: e.g. pts 20+ >= 70% home" value="${esc(ui.nlpQuery)}" style="min-width:240px">
+      <button class="btn" id="nlpApplyBtn">Apply Filter</button>
     </div>`;
 
   const banner = usingFallbackBoard
@@ -340,7 +385,8 @@ function viewSlate(s) {
             <th>Last 20</th>
             <th class="sortable" data-sort="season">Season</th>
             <th class="sortable" data-sort="streak">Streak</th>
-            <th>Status</th>
+            <th>Implied / Edge</th>
+            <th>Books / Status</th>
           </tr>
         </thead>
         <tbody>
@@ -349,23 +395,86 @@ function viewSlate(s) {
             const rowCls = ['questionable', 'doubtful'].includes(st) ? 'flag' : st === 'out' ? 'out' : '';
             const defTxt = r.def ? badge('def', `Def #${r.def.rank}`) : '';
             const proLock = `<span class="pro-lock" data-upgrade="1">Pro</span>`;
-            const lineLabel = `${SHORT_MARKETS[r.effMarket] || r.effMarket} ${ui.sDir === 'under' ? 'U' : 'O'} ${r.effLine}${r.bookmaker ? ` · ${esc(r.bookmaker)}` : ''}`;
+            const oddsTxt = r.oddsVal != null ? ` (${r.oddsVal > 0 ? `+${r.oddsVal}` : r.oddsVal})` : '';
+            const lineLabel = `${SHORT_MARKETS[r.effMarket] || r.effMarket} ${ui.sDir === 'under' ? 'U' : 'O'} ${r.effLine}${oddsTxt}${r.bookmaker ? ` · ${esc(r.bookmaker)}` : ''}`;
+            const impTxt = r.implied != null ? `${(r.implied * 100).toFixed(0)}%` : '—';
+            const edgeTxt = r.edge != null ? `${r.edge >= 0 ? '+' : ''}${r.edge.toFixed(1)}%` : '—';
+            const edgeCls = r.edge == null ? 'muted' : r.edge >= 5 ? 'heat-hot' : r.edge >= 0 ? 'heat-warm' : 'heat-cold';
             return `
               <tr class="${rowCls}">
                 <td>${playerButton(r.player)} <span class="muted">${esc(r.team)}</span>${r.cross ? badge('def', 'Cross-Season') : ''}</td>
                 <td>${esc(r.game)} ${r.ha ? `<span class="muted">(${esc(r.ha)})</span>` : ''}${defTxt}</td>
-                <td><strong>${lineLabel}</strong></td>
+                <td><strong>${lineLabel}</strong>${r.lineDiscrepancy > 0 ? badge('streak', `Δ${r.lineDiscrepancy}`) : ''}</td>
                 ${heatCell(r.l5)}
                 ${pro ? heatCell(r.l10) : `<td class="num">${proLock}</td>`}
                 ${pro ? heatCell(r.l20) : `<td class="num">${proLock}</td>`}
                 ${pro ? heatCell(r.season) : `<td class="num">${proLock}</td>`}
                 <td class="num">${r.streak > 0 ? badge('streak', `${r.streak}G`) : '—'}</td>
-                <td>${badge(st, st)}</td>
+                <td class="num ${edgeCls}">${impTxt} / ${edgeTxt}</td>
+                <td>${badge(st, st)} ${bookLinksHtml}</td>
               </tr>`;
           }).join('')}
         </tbody>
       </table>
     </div>`;
+}
+
+function viewEV(s) {
+  if (!auth.isSharp()) {
+    return `<div class="card">
+      <h3 style="margin-top:0">+EV &amp; Multi-Book Line Discrepancy Scanner (Sharp Tier)</h3>
+      <p class="muted">Compare historical hit rates against no-vig implied probabilities and spot line discrepancies across DraftKings, FanDuel, BetMGM, PrizePicks, and Underdog.</p>
+      <button class="btn btn-primary" data-upgrade="1">Start 7-Day Free Trial · Sharp ($49/mo)</button>
+    </div>`;
+  }
+  if (!s.slate.length) {
+    return empty('Live multi-book prop odds are required for +EV scanning. Configure ODDS_API_KEY in Netlify or refresh live data during game hours.');
+  }
+  const grouped = new Map();
+  for (const item of s.slate) {
+    if (item.line == null) continue;
+    const key = `${item.player}|${item.market}`;
+    const list = grouped.get(key) || [];
+    list.push(item);
+    grouped.set(key, list);
+  }
+  const rows = [];
+  for (const list of grouped.values()) {
+    for (const dir of ['over', 'under']) {
+      const bestInfo = bestLineAcrossBooks(list, dir);
+      const b = bestInfo?.best;
+      if (!b) continue;
+      const apps = appearances(s.playerGames, b.player);
+      const l10 = hitRate(windowGames(apps, 10), b.market, b.line, dir);
+      const nv = noVigProb(b.overOdds, b.underOdds);
+      const oddsVal = dir === 'under' ? b.underOdds : b.overOdds;
+      const imp = nv ? (dir === 'under' ? nv.under : nv.over) : americanToImpliedProb(oddsVal);
+      const edge = edgePct(l10.pct, imp);
+      if (edge == null) continue;
+      rows.push({
+        player: b.player, game: b.game, market: b.market, dir, line: b.line,
+        book: b.bookmaker, oddsVal, l10, imp, edge,
+        discrepancy: bestInfo.lineDiscrepancy, booksCount: bestInfo.booksCount,
+      });
+    }
+  }
+  rows.sort((a, b) => b.edge - a.edge);
+  if (!rows.length) return empty('No props with valid odds + game logs available yet.');
+
+  return `<div class="tablewrap"><table><thead><tr>
+    <th>Player</th><th>Matchup</th><th>Prop</th><th>Best Book</th><th>L10 Hit%</th><th>No-Vig Imp%</th><th>Edge%</th><th>Books / Δ</th>
+  </tr></thead><tbody>
+    ${rows.slice(0, 60).map((r) => `<tr>
+      <td>${playerButton(r.player)}</td>
+      <td class="muted">${esc(r.game)}</td>
+      <td><strong>${SHORT_MARKETS[r.market] || r.market} ${r.dir === 'under' ? 'U' : 'O'} ${r.line}</strong></td>
+      <td>${esc(r.book)} (${r.oddsVal > 0 ? `+${r.oddsVal}` : r.oddsVal})</td>
+      ${heatCell(r.l10)}
+      <td class="num">${(r.imp * 100).toFixed(1)}%</td>
+      <td class="num ${r.edge >= 5 ? 'heat-hot' : r.edge >= 0 ? 'heat-warm' : 'heat-cold'}">${r.edge >= 0 ? '+' : ''}${r.edge.toFixed(1)}%</td>
+      <td class="num muted">${r.booksCount} books · Δ${r.discrepancy}</td>
+    </tr>`).join('')}
+  </tbody></table></div>`;
 }
 
 function viewMaster(s) {
@@ -450,30 +559,37 @@ function viewTrends(s) {
     minN: ui.tMinN,
   }).slice(0, 60);
 
+  const corr = ui.slip.length >= 2 ? sgpCorrelation(seasonGames, ui.slip) : null;
+  const corrHtml = corr && corr.sharedGames > 0
+    ? `<div class="muted" style="margin-bottom:8px"><strong>Same-Game Correlation (${corr.sharedGames} shared games):</strong> Both hit in <strong>${corr.bothHit}/${corr.sharedGames} (${corr.combinedPct.toFixed(1)}%)</strong> · Independent expectation: ${corr.independentPct.toFixed(1)}% · Lift: <strong>${corr.correlationLift >= 0 ? '+' : ''}${corr.correlationLift.toFixed(1)}%</strong></div>`
+    : (ui.slip.length >= 2 ? '<div class="muted" style="margin-bottom:8px">No shared game dates across all pinned legs to compute empirical correlation.</div>' : '');
+
   const slipHtml = ui.slip.length ? `
     <div class="card">
       <div class="header-top" style="margin-bottom:8px">
         <strong>Multi-Leg Research Slip (${ui.slip.length})</strong>
         <button class="btn danger" id="clearSlipBtn">Clear Slip</button>
       </div>
+      ${corrHtml}
       <div class="muted" style="margin-bottom:8px">Historical hit rates for each pinned leg — research indicator only, not betting advice or parlay odds.</div>
       <div class="tablewrap"><table><thead><tr>
         <th>Player</th><th>Prop</th><th>Last 5</th><th>Last 10</th><th>Season</th><th></th>
       </tr></thead><tbody>
         ${ui.slip.map((leg, idx) => {
           const apps = appearances(seasonGames, leg.player);
-          const l5 = hitRate(windowGames(apps, 5), leg.market, leg.threshold, 'over');
-          const l10 = hitRate(windowGames(apps, 10), leg.market, leg.threshold, 'over');
-          const sea = hitRate(apps, leg.market, leg.threshold, 'over');
+          const dir = leg.direction || 'over';
+          const l5 = hitRate(windowGames(apps, 5), leg.market, leg.threshold, dir);
+          const l10 = hitRate(windowGames(apps, 10), leg.market, leg.threshold, dir);
+          const sea = hitRate(apps, leg.market, leg.threshold, dir);
           return `<tr>
             <td>${playerButton(leg.player)}</td>
-            <td><strong>${SHORT_MARKETS[leg.market] || leg.market} ${leg.threshold}+</strong></td>
+            <td><strong>${SHORT_MARKETS[leg.market] || leg.market} ${dir === 'under' ? 'U' : 'O'} ${leg.threshold}</strong></td>
             ${heatCell(l5)}${heatCell(l10)}${heatCell(sea)}
             <td><button class="btn" data-rm-slip="${idx}">Remove</button></td>
           </tr>`;
         }).join('')}
       </tbody></table></div>
-    </div>` : `<div class="card muted">Pin any trend below to build a side-by-side Multi-Leg Research Slip.</div>`;
+    </div>` : `<div class="card muted">Pin any trend below to build a side-by-side Multi-Leg Research Slip &amp; check empirical correlation.</div>`;
 
   const body = trends.length ? `
     <div class="tablewrap"><table><thead><tr>
@@ -582,22 +698,13 @@ function viewLog(s) {
 }
 
 let importMsg = '';
-let backfillMsg = '';
 function viewImport() {
   return `
     <div class="card">
       <div class="controls">
         <button class="btn btn-primary" id="refreshLiveBtn">Refresh Live NBA Data</button>
-        <span class="muted">Fetches latest completed box scores &amp; today's slate via <code>/api/data</code>.</span>
+        <span class="muted">Fetches latest completed box scores &amp; today's slate via <code>/api/data</code>. Historical season backfills run server-side via <code>SYNC_SECRET</code>.</span>
       </div>
-    </div>
-    <div class="card">
-      <div class="controls">
-        <select id="backfillSeasonSel">${DECADE_SEASONS.map((s) => `<option value="${s}">${s} Season</option>`).join('')}</select>
-        <button class="btn" id="backfillBtn">Load Season Data (2023–2027)</button>
-        <span class="muted">Pulls real historical games for the selected season via BALLDONTLIE / ESPN Public Feed.</span>
-      </div>
-      <div id="backfillMsg">${backfillMsg}</div>
     </div>
     <div class="card">
       <div class="controls">
@@ -674,22 +781,46 @@ function renderPlayerModal() {
   const s = state();
   const player = ui.modalPlayer;
   if (!player) return;
-  const allApps = appearances(s.playerGames, player);
-  const wList = windowGames(allApps, ui.modalWindow);
+  const rawApps = appearances(s.playerGames, player);
+  const latest = rawApps[0];
+  const team = latest?.team || '';
+  const teammates = [...new Set(s.playerGames.filter((g) => g.team === team && g.player !== player).map((g) => g.player))].sort();
+
+  let workingApps = rawApps;
+  if (ui.modalTeammate && teammates.includes(ui.modalTeammate)) {
+    const sp = teammateSplit(s.playerGames, player, ui.modalTeammate);
+    workingApps = ui.modalTeammateMode === 'with' ? sp.withGames : sp.withoutGames;
+  }
+  if (ui.modalMinMin > 0 || ui.modalRest) {
+    workingApps = filterGames(workingApps, { minMinutes: ui.modalMinMin || undefined, restFilter: ui.modalRest || undefined });
+  }
+
+  const wList = windowGames(workingApps, ui.modalWindow);
   const m = ui.modalMarket, T = ui.modalThreshold, dir = ui.modalDir;
   const overall = hitRate(wList, m, T, dir);
-  const home = hitRate(filterGames(allApps, { ha: 'H' }), m, T, dir);
-  const away = hitRate(filterGames(allApps, { ha: 'A' }), m, T, dir);
-  const streak = currentStreak(allApps, m, T, dir);
-  const latest = allApps[0];
+  const l5 = hitRate(windowGames(workingApps, 5), m, T, dir);
+  const l10 = hitRate(windowGames(workingApps, 10), m, T, dir);
+  const sea = hitRate(workingApps, m, T, dir);
+  const home = hitRate(filterGames(workingApps, { ha: 'H' }), m, T, dir);
+  const away = hitRate(filterGames(workingApps, { ha: 'A' }), m, T, dir);
+  const streak = currentStreak(workingApps, m, T, dir);
   const opp = latest?.opponent;
-  const h2h = opp ? hitRate(filterGames(allApps, { opponent: opp }), m, T, dir) : null;
+  const h2h = opp ? hitRate(filterGames(workingApps, { opponent: opp }), m, T, dir) : null;
   const isFav = auth.favorites.has(player);
   const minVals = wList.map((g) => g.minutes).filter((v) => typeof v === 'number' && Number.isFinite(v));
   const avgMin = minVals.length ? minVals.reduce((a, b) => a + b, 0) / minVals.length : null;
   const p36Pts = per36(wList, 'pts');
   const p36Reb = per36(wList, 'reb');
   const p36Ast = per36(wList, 'ast');
+  const defRanks = opponentDefenseRanks(s.teamGames);
+  const oppDef = opp ? defRanks[opp] : null;
+
+  const briefParts = [
+    `Hit in ${formatRate(overall)} in selected sample (${sampleLabel(overall.n)})`,
+    streak > 0 ? `active ${streak}G streak` : null,
+    oppDef ? `last opponent ${opp} ranks #${oppDef.rank} in Opp PPG (${fmtNum(oppDef.oppPpg)})` : null,
+    ui.modalTeammate ? `${ui.modalTeammateMode === 'with' ? 'with' : 'without'} ${ui.modalTeammate}` : null,
+  ].filter(Boolean);
 
   const html = `
     <div class="controls">
@@ -701,13 +832,39 @@ function renderPlayerModal() {
       </select>
       <select id="mWin">${[[5, 'Last 5'], [10, 'Last 10'], [20, 'Last 20'], ['season', 'Season']]
         .map(([v, l]) => `<option value="${v}" ${String(v) === String(ui.modalWindow) ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      <button class="btn" id="mFavBtn">${isFav ? '★ Saved' : '☆ Add Watchlist'}</button>
+      <select id="mMinMin">
+        <option value="0" ${ui.modalMinMin === 0 ? 'selected' : ''}>All Min</option>
+        <option value="24" ${ui.modalMinMin === 24 ? 'selected' : ''}>Min 24+</option>
+        <option value="28" ${ui.modalMinMin === 28 ? 'selected' : ''}>Min 28+</option>
+        <option value="32" ${ui.modalMinMin === 32 ? 'selected' : ''}>Min 32+</option>
+      </select>
+      <select id="mRest">
+        <option value="" ${ui.modalRest === '' ? 'selected' : ''}>All Rest</option>
+        <option value="b2b" ${ui.modalRest === 'b2b' ? 'selected' : ''}>B2B (0d rest)</option>
+        <option value="rested" ${ui.modalRest === 'rested' ? 'selected' : ''}>Rested (2+d)</option>
+      </select>
+      ${teammates.length ? `
+        <select id="mTeammate">
+          <option value="">All Teammate Statuses</option>
+          ${teammates.map((tm) => `<option value="${esc(tm)}" ${ui.modalTeammate === tm ? 'selected' : ''}>${esc(tm)}</option>`).join('')}
+        </select>
+        ${ui.modalTeammate ? `<select id="mTeammateMode">
+          <option value="without" ${ui.modalTeammateMode === 'without' ? 'selected' : ''}>Without Teammate (DNP)</option>
+          <option value="with" ${ui.modalTeammateMode === 'with' ? 'selected' : ''}>With Teammate</option>
+        </select>` : ''}
+      ` : ''}
+      <button class="btn" id="mFavBtn">${isFav ? '★ Saved' : '☆ Watchlist'}</button>
+      <button class="btn btn-primary" id="mShareCardBtn">Export Share Card (PNG)</button>
+    </div>
+
+    <div class="card muted" style="margin-bottom:12px">
+      <strong style="color:var(--text)">Matchup Brief:</strong> ${esc(briefParts.join(' · '))}.
     </div>
 
     <div class="grid-cards">
       <div class="stat-box"><div class="lbl">Window Hit Rate</div><div class="val">${formatRate(overall)}</div></div>
-      <div class="stat-box"><div class="lbl">Home Split (Season)</div><div class="val">${formatRate(home)}</div></div>
-      <div class="stat-box"><div class="lbl">Away Split (Season)</div><div class="val">${formatRate(away)}</div></div>
+      <div class="stat-box"><div class="lbl">Home Split (Sample)</div><div class="val">${formatRate(home)}</div></div>
+      <div class="stat-box"><div class="lbl">Away Split (Sample)</div><div class="val">${formatRate(away)}</div></div>
       <div class="stat-box"><div class="lbl">Active Streak</div><div class="val">${streak}G</div></div>
       ${opp ? `<div class="stat-box"><div class="lbl">H2H vs ${esc(opp)}</div><div class="val">${formatRate(h2h)}</div></div>` : ''}
       <div class="stat-box"><div class="lbl">Avg Min (Window)</div><div class="val">${fmtNum(avgMin)}</div></div>
@@ -728,14 +885,20 @@ function renderPlayerModal() {
         <td class="num">${fmtNum(statValue(g, 'pra'))}</td>
       </tr>`).join('')}
     </tbody></table></div>`;
-  showModal(`${player} (${latest?.team || 'NBA'}) — Research Profile`, html);
+  showModal(`${player} (${team || 'NBA'}) — Research Profile`, html);
+  ui._lastSharePayload = {
+    player, team, marketLabel: MARKETS[m] || m, threshold: T, direction: dir,
+    l5, l10, season: sea, streak, games: wList, stat: m,
+  };
 }
 
 function openPricingModal(reason = '') {
   trackEvent('pricing_opened', { reason: reason || 'header' });
   const pro = auth.isPro();
+  const sharp = auth.isSharp();
   const stripeReady = auth.config.stripeEnabled;
-  showModal('Ball Up Top — Plans & Pricing', `
+  const pr = auth.config.pricing || { proMonthly: '$24/mo', proAnnual: '$149/season', sharpMonthly: '$49/mo', trialDays: 7 };
+  showModal('Ball Up Top — Plans & Pricing (7-Day Free Trial)', `
     ${reason ? `<div class="disclaimer">${esc(reason)}</div>` : ''}
     <div class="pricing-grid">
       <div class="tier-card">
@@ -751,17 +914,35 @@ function openPricingModal(reason = '') {
       </div>
       <div class="tier-card featured">
         <h3>Pro</h3>
-        <div class="tier-price">${esc(auth.config.proPrice || '$1/mo')}</div>
+        <div class="tier-price">${esc(pr.proMonthly)} <span class="muted" style="font-size:13px">or ${esc(pr.proAnnual)}</span></div>
         <ul>
+          <li>${pr.trialDays}-day free trial included</li>
           <li>All windows (L5, L10, L20, Season)</li>
-          <li>Combo markets (PRA, PR, PA, RA)</li>
-          <li>Home/Away splits &amp; H2H history</li>
+          <li>Combo markets (PRA, PR, PA, RA, S+B, DD/TD)</li>
+          <li>Teammate On/Off injury splits &amp; H2H</li>
           <li>Cloud-synced watchlist &amp; full slate</li>
         </ul>
         ${stripeReady
-          ? `<button class="btn btn-primary" id="checkoutBtn">${pro ? 'Manage Billing' : 'Upgrade with Stripe'}</button>`
-          : `<button class="btn btn-primary" id="demoProBtn">${pro ? 'Disable Demo Pro Preview' : 'Enable Demo Pro Preview'}</button>
-             <p class="muted" style="margin-top:8px">Stripe keys not configured yet — toggle Demo Pro to preview all Pro features.</p>`}
+          ? `<div class="controls">
+               <button class="btn btn-primary" data-checkout-tier="pro">${pro ? 'Manage Billing' : 'Start 7-Day Trial ($24/mo)'}</button>
+               <button class="btn" data-checkout-tier="pro_annual">Annual (${esc(pr.proAnnual)})</button>
+             </div>`
+          : `<button class="btn btn-primary" id="demoProBtn">${pro ? 'Disable Demo Preview' : 'Enable Demo Pro / Sharp Preview'}</button>
+             <p class="muted" style="margin-top:8px">Stripe keys not configured yet — toggle Demo Preview to test Pro &amp; Sharp features.</p>`}
+      </div>
+      <div class="tier-card featured">
+        <h3>Sharp +EV</h3>
+        <div class="tier-price">${esc(pr.sharpMonthly)}</div>
+        <ul>
+          <li>Everything in Pro + ${pr.trialDays}-day trial</li>
+          <li>Real-time +EV &amp; No-Vig Edge Scanner</li>
+          <li>Multi-book line discrepancy alerts</li>
+          <li>Correlated SGP &amp; Pick'em Slip math</li>
+          <li>1-click branded PNG Share Cards</li>
+        </ul>
+        ${stripeReady
+          ? `<button class="btn btn-primary" data-checkout-tier="sharp">${sharp ? 'Manage Sharp Plan' : 'Start 7-Day Trial ($49/mo)'}</button>`
+          : `<button class="btn" id="demoProBtn2">${sharp ? 'Sharp Preview Active' : 'Enable Demo Preview'}</button>`}
       </div>
     </div>`);
 }
@@ -897,7 +1078,7 @@ function viewRosters(s) {
     ${renderConf('West', west)}`;
 }
 
-const VIEWS = { slate: viewSlate, trends: viewTrends, master: viewMaster, team: viewTeam, rosters: viewRosters, cons: viewCons, log: viewLog, import: viewImport, dq: viewDQ };
+const VIEWS = { slate: viewSlate, ev: viewEV, trends: viewTrends, master: viewMaster, team: viewTeam, rosters: viewRosters, cons: viewCons, log: viewLog, import: viewImport, dq: viewDQ };
 
 function render() {
   renderHeaderStatus();
@@ -1084,30 +1265,21 @@ view.addEventListener('click', async (e) => {
     render();
     return;
   }
-  if (e.target.id === 'impBtn') doImport();
-  if (e.target.id === 'refreshLiveBtn') { await fetchLiveData(); }
-  if (e.target.id === 'backfillBtn') {
-    const season = document.getElementById('backfillSeasonSel')?.value || '2023-24';
-    backfillMsg = '<div class="muted">Loading historical season data…</div>';
-    render();
-    try {
-      const res = await fetch('/api/backfill-season', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...auth.getAuthHeaders() },
-        body: JSON.stringify({ season }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      if (json.playerGames?.length) imported.playerGames = mergeBy(imported.playerGames, json.playerGames, pKey);
-      if (json.teamGames?.length) imported.teamGames = mergeBy(imported.teamGames, json.teamGames, tKey);
-      saveImported();
-      backfillMsg = `<div class="ok">Loaded ${json.counts?.playerGames || 0} player games &amp; ${json.counts?.teamGames || 0} team games for ${esc(season)} (${esc(json.provider)}).</div>`;
-    } catch (err) {
-      backfillMsg = `<div class="errors">Historical load failed: ${esc(err.message)}</div>`;
+  if (e.target.id === 'nlpApplyBtn') {
+    ui.nlpQuery = document.getElementById('nlpInput')?.value || '';
+    const parsed = parseQueryFilter(ui.nlpQuery);
+    if (parsed) {
+      if (parsed.market && enforceProMarket(parsed.market)) ui.sMarket = parsed.market;
+      if (parsed.threshold != null) ui.sT = parsed.threshold;
+      if (parsed.direction) ui.sDir = parsed.direction;
+      if (parsed.minPct != null) ui.sMinPct = parsed.minPct;
+      if (parsed.ha && auth.isPro()) ui.ha = parsed.ha;
     }
     render();
     return;
   }
+  if (e.target.id === 'impBtn') doImport();
+  if (e.target.id === 'refreshLiveBtn') { await fetchLiveData(); }
   if (e.target.id === 'clearBtn' && confirm('Clear all imported data from this browser?')) {
     imported = { playerGames: [], teamGames: [] };
     localStorage.removeItem(LS_KEY);
@@ -1123,6 +1295,10 @@ modalBody.addEventListener('change', (e) => {
   else if (e.target.id === 'mThresh') ui.modalThreshold = Number(e.target.value) || 0;
   else if (e.target.id === 'mDir') ui.modalDir = e.target.value;
   else if (e.target.id === 'mWin') ui.modalWindow = parseWin(e.target.value);
+  else if (e.target.id === 'mMinMin') ui.modalMinMin = Number(e.target.value) || 0;
+  else if (e.target.id === 'mRest') ui.modalRest = e.target.value;
+  else if (e.target.id === 'mTeammate') ui.modalTeammate = e.target.value;
+  else if (e.target.id === 'mTeammateMode') ui.modalTeammateMode = e.target.value;
   else return;
   renderPlayerModal();
 });
@@ -1134,15 +1310,19 @@ modalBody.addEventListener('click', async (e) => {
     render();
   } else if (e.target.id === 'closePricingBtn') {
     closeModal();
-  } else if (e.target.id === 'demoProBtn') {
+  } else if (e.target.id === 'mShareCardBtn' && ui._lastSharePayload) {
+    trackEvent('share_card_exported', { player: ui.modalPlayer });
+    downloadPropShareCard(ui._lastSharePayload);
+  } else if (e.target.id === 'demoProBtn' || e.target.id === 'demoProBtn2') {
     auth.setDemoPro(!auth.isPro());
     closeModal();
     render();
-  } else if (e.target.id === 'checkoutBtn') {
-    trackEvent('checkout_started');
+  } else if (e.target.closest('[data-checkout-tier]')) {
+    const tier = e.target.closest('[data-checkout-tier]').dataset.checkoutTier;
+    trackEvent('checkout_started', { tier });
     try {
       if (auth.isPro() && auth.profile?.stripe_customer_id) await auth.openPortal();
-      else await auth.startCheckout();
+      else await auth.startCheckout(tier);
     } catch (err) {
       alert(err.message);
     }

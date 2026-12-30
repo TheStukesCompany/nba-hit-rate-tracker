@@ -8,7 +8,14 @@ export class AuthClient {
       supabaseUrl: '',
       supabaseAnonKey: '',
       stripeEnabled: false,
-      proPrice: '$1/mo',
+      proPrice: '$24/mo',
+      pricing: { proMonthly: '$24/mo', proAnnual: '$149/season', sharpMonthly: '$49/mo', trialDays: 7 },
+      affiliates: {
+        draftkings: 'https://sportsbook.draftkings.com/',
+        fanduel: 'https://sportsbook.fanduel.com/',
+        prizepicks: 'https://app.prizepicks.com/',
+        underdog: 'https://underdogfantasy.com/',
+      },
       plausibleDomain: '',
       gaMeasurementId: '',
     };
@@ -35,7 +42,12 @@ export class AuthClient {
   }
 
   isPro() {
-    if (this.profile?.plan === 'pro') return true;
+    if (this.profile?.plan === 'pro' || this.profile?.plan === 'sharp') return true;
+    return !this.config.stripeEnabled && this.demoPro;
+  }
+
+  isSharp() {
+    if (this.profile?.plan === 'sharp') return true;
     return !this.config.stripeEnabled && this.demoPro;
   }
 
@@ -140,11 +152,11 @@ export class AuthClient {
     }
   }
 
-  async startCheckout() {
+  async startCheckout(tier = 'pro') {
     const res = await fetch('/api/create-checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: this.user?.email, userId: this.user?.id }),
+      body: JSON.stringify({ email: this.user?.email, userId: this.user?.id, tier }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Checkout unavailable');

@@ -4,7 +4,9 @@ import {
   THRESHOLDS, DECADE_SEASONS, appearances, windowGames, hitRate, formatRate, sampleLabel,
   playerRows, teamRows, parseCSV, consistency, statValue, filterGames,
   opponentDefenseRanks, currentStreak, heatTier, inferSeason, filterBySeason, isCrossSeason,
-  stdDev, per36, hotTrends
+  stdDev, per36, hotTrends,
+  normalizePlayerName, americanToImpliedProb, noVigProb, edgePct, bestLineAcrossBooks,
+  teammateSplit, sgpCorrelation, parseQueryFilter
 } from "../js/engine.js";
 import { SEED } from "../js/data.js";
 
@@ -236,4 +238,48 @@ test("stdDev, per36, team consistencyRank, and hotTrends", () => {
 
   const trends = hotTrends(games, { window: 5, minPct: 60, minN: 3, markets: ["pts"] });
   assert.ok(trends.some((t) => t.player === "Jokic" && t.threshold === 20));
+});
+
+test("normalizePlayerName, odds/EV math, teammateSplit, rest/min filters, sgpCorrelation, parseQueryFilter", () => {
+  assert.equal(normalizePlayerName("Jimmy Butler III"), "jimmy butler");
+  assert.equal(normalizePlayerName("P.J. Washington Jr."), "pj washington");
+
+  assert.equal(Math.round(americanToImpliedProb(-110) * 1000) / 1000, 0.524);
+  assert.equal(americanToImpliedProb(100), 0.5);
+  const nv = noVigProb(-110, -110);
+  assert.equal(Math.round(nv.over * 100), 50);
+  assert.ok(edgePct(70, 0.5) > 19.9);
+
+  const best = bestLineAcrossBooks([
+    { bookmaker: "FanDuel", line: 24.5, overOdds: -115, underOdds: -105 },
+    { bookmaker: "DraftKings", line: 23.5, overOdds: -110, underOdds: -110 },
+  ], "over");
+  assert.equal(best.best.bookmaker, "DraftKings");
+  assert.equal(best.lineDiscrepancy, 1);
+
+  const splitGames = [
+    g("Maxey", "2026-12-01", { team: "PHI", pts: 22, minutes: 34 }),
+    g("Embiid", "2026-12-01", { team: "PHI", pts: 30, dnp: false }),
+    g("Maxey", "2026-12-02", { team: "PHI", pts: 36, minutes: 38 }),
+    g("Embiid", "2026-12-02", { team: "PHI", dnp: true }),
+  ];
+  const sp = teammateSplit(splitGames, "Maxey", "Embiid");
+  assert.equal(sp.withGames.length, 1);
+  assert.equal(sp.withoutGames.length, 1);
+  assert.equal(sp.withoutGames[0].pts, 36);
+
+  const b2bOnly = filterGames(appearances(splitGames, "Maxey"), { restFilter: "b2b", minMinutes: 35 });
+  assert.equal(b2bOnly.length, 1);
+  assert.equal(b2bOnly[0].date, "2026-12-02");
+
+  const corr = sgpCorrelation(splitGames, [
+    { player: "Maxey", market: "pts", threshold: 20, direction: "over" },
+    { player: "Embiid", market: "pts", threshold: 25, direction: "over" },
+  ]);
+  assert.equal(corr.sharedGames, 1);
+  assert.equal(corr.bothHit, 1);
+  assert.equal(corr.combinedPct, 100);
+
+  const parsed = parseQueryFilter("pts 20+ >= 70% home");
+  assert.deepEqual(parsed, { market: "pts", threshold: 20, minPct: 70, ha: "H" });
 });

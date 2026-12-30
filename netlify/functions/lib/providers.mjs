@@ -177,34 +177,36 @@ export async function fetchOddsApi(apiKey) {
     const markets = Object.keys(ODDS_MARKET_MAP).join(",");
 
     for (const ev of (events || []).slice(0, 12)) {
-      const url = `${ODDS_BASE}/events/${ev.id}/odds?apiKey=${encodeURIComponent(apiKey)}&regions=us&markets=${markets}&oddsFormat=american`;
+      const url = `${ODDS_BASE}/events/${ev.id}/odds?apiKey=${encodeURIComponent(apiKey)}&regions=us,us_dfs&markets=${markets}&oddsFormat=american`;
       const oRes = await fetch(url);
       if (!oRes.ok) continue;
       const oJson = await oRes.json();
-      const book = (oJson.bookmakers || [])[0];
-      if (!book) continue;
+      const bookmakers = oJson.bookmakers || [];
+      if (!bookmakers.length) continue;
       const gameLabel = `${ev.away_team} @ ${ev.home_team}`;
       const tipOff = ev.commence_time || "";
 
-      for (const m of book.markets || []) {
-        const marketKey = ODDS_MARKET_MAP[m.key];
-        if (!marketKey) continue;
-        const byPlayer = new Map();
-        for (const out of m.outcomes || []) {
-          const player = out.description;
-          if (!player) continue;
-          const entry = byPlayer.get(player) || {
-            gameDate: today, game: gameLabel, tipOff, player,
-            team: "", opponent: "", ha: "", market: marketKey,
-            line: out.point, bookmaker: book.title || book.key,
-            overOdds: null, underOdds: null, status: "available",
-            notes: "", source: "The Odds API",
-          };
-          if (out.name === "Over") entry.overOdds = out.price;
-          if (out.name === "Under") entry.underOdds = out.price;
-          byPlayer.set(player, entry);
+      for (const book of bookmakers) {
+        for (const m of book.markets || []) {
+          const marketKey = ODDS_MARKET_MAP[m.key];
+          if (!marketKey) continue;
+          const byPlayer = new Map();
+          for (const out of m.outcomes || []) {
+            const player = out.description;
+            if (!player) continue;
+            const entry = byPlayer.get(player) || {
+              gameDate: today, game: gameLabel, tipOff, player,
+              team: "", opponent: "", ha: "", market: marketKey,
+              line: out.point, bookmaker: book.title || book.key,
+              overOdds: null, underOdds: null, status: "available",
+              notes: "", source: "The Odds API", sport: "nba",
+            };
+            if (out.name === "Over") entry.overOdds = out.price;
+            if (out.name === "Under") entry.underOdds = out.price;
+            byPlayer.set(player, entry);
+          }
+          for (const entry of byPlayer.values()) slate.push(entry);
         }
-        for (const entry of byPlayer.values()) slate.push(entry);
       }
     }
   } catch (err) {

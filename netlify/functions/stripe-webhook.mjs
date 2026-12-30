@@ -8,9 +8,10 @@ export async function processStripeEvent(event, sb) {
   if (event.type === "checkout.session.completed") {
     const session = event.data.object;
     const userId = session.client_reference_id || session.metadata?.userId;
+    const plan = session.metadata?.tier === "sharp" ? "sharp" : "pro";
     if (userId) {
       const { error } = await sb.from("profiles").update({
-        plan: "pro",
+        plan,
         stripe_customer_id: session.customer,
         stripe_subscription_id: session.subscription,
         subscription_status: "active",

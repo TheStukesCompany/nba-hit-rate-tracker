@@ -91,7 +91,11 @@ test("config handler returns Ball Up Top runtime config", async () => {
   assert.equal(res.status, 200);
   const json = await res.json();
   assert.equal(json.brand, "Ball Up Top");
-  assert.equal(json.proPrice, "$1/mo");
+  assert.equal(json.proPrice, "$24/mo");
+  assert.equal(json.pricing.proAnnual, "$149/season");
+  assert.equal(json.pricing.sharpMonthly, "$49/mo");
+  assert.equal(json.pricing.trialDays, 7);
+  assert.ok(json.affiliates.draftkings);
   assert.ok("plausibleDomain" in json);
   assert.ok("gaMeasurementId" in json);
 });

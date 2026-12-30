@@ -80,11 +80,33 @@ export function windowGames(list, w) {
   return list.slice(0, Number(w));
 }
 
-export function filterGames(list, { ha, opponent } = {}) {
+export function filterGames(list, { ha, opponent, minMinutes, restFilter } = {}) {
   const opp = opponent ? String(opponent).trim().toLowerCase() : "";
+  const minMin = isNum(minMinutes) ? minMinutes : null;
+
+  // Precompute rest days from chronological order when restFilter is requested
+  let restMap = null;
+  if (restFilter) {
+    restMap = new Map();
+    const asc = list.slice().sort((a, b) => (a.date > b.date ? 1 : a.date < b.date ? -1 : 0));
+    for (let i = 0; i < asc.length; i++) {
+      if (i === 0) { restMap.set(asc[i], null); continue; }
+      const d1 = new Date(`${asc[i - 1].date}T00:00:00Z`);
+      const d2 = new Date(`${asc[i].date}T00:00:00Z`);
+      const diffDays = Math.round((d2 - d1) / 86400000);
+      restMap.set(asc[i], diffDays);
+    }
+  }
+
   return list.filter((g) => {
     if (ha && g.ha !== ha) return false;
     if (opp && String(g.opponent || "").trim().toLowerCase() !== opp) return false;
+    if (minMin !== null && (!isNum(g.minutes) || g.minutes < minMin)) return false;
+    if (restFilter && restMap) {
+      const days = restMap.get(g);
+      if (restFilter === "b2b" && days !== 1) return false;
+      if (restFilter === "rested" && (days == null || days < 2)) return false;
+    }
     return true;
   });
 }
@@ -260,6 +282,153 @@ export function hotTrends(playerGames, {
     }
   }
   return out.sort((a, b) => b.rate.pct - a.rate.pct || b.streak - a.streak || b.rate.n - a.rate.n);
+}
+
+export function normalizePlayerName(name) {
+  return String(name || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\./g, "")
+    .replace(/\b(jr|sr|ii|iii|iv|v)\b/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+export function americanToImpliedProb(odds) {
+  if (!isNum(odds) || odds === 0) return null;
+  if (odds < 0) return Math.abs(odds) / (Math.abs(odds) + 100);
+  return 100 / (odds + 100);
+}
+
+export function noVigProb(overOdds, underOdds) {
+  const pO = americanToImpliedProb(overOdds);
+  const pU = americanToImpliedProb(underOdds);
+  if (pO == null || pU == null) return null;
+  const total = pO + pU;
+  if (total <= 0) return null;
+  return { over: pO / total, under: pU / total, hold: (total - 1) * 100 };
+}
+
+export function edgePct(hitPct, impliedProb) {
+  if (!isNum(hitPct) || !isNum(impliedProb)) return null;
+  return (hitPct / 100 - impliedProb) * 100;
+}
+
+export function bestLineAcrossBooks(props, direction = "over") {
+  if (!Array.isArray(props) || !props.length) return null;
+  const isUnder = direction === "under";
+  const withLine = props.filter((p) => isNum(p.line));
+  if (!withLine.length) return { best: props[0], consensusLine: null, lineDiscrepancy: 0, booksCount: props.length };
+
+  const lines = withLine.map((p) => p.line).sort((a, b) => a - b);
+  const consensusLine = lines[Math.floor(lines.length / 2)];
+  const lineDiscrepancy = Number((lines[lines.length - 1] - lines[0]).toFixed(2));
+
+  const sorted = withLine.slice().sort((a, b) => {
+    if (a.line !== b.line) return isUnder ? b.line - a.line : a.line - b.line;
+    const oa = isUnder ? a.underOdds : a.overOdds;
+    const ob = isUnder ? b.underOdds : b.overOdds;
+    return (isNum(ob) ? ob : -9999) - (isNum(oa) ? oa : -9999);
+  });
+
+  return { best: sorted[0], consensusLine, lineDiscrepancy, booksCount: withLine.length };
+}
+
+export function teammateSplit(allGames, player, teammate) {
+  const playerApps = appearances(allGames, player);
+  if (!teammate) return { withGames: playerApps, withoutGames: [] };
+
+  const teamByDate = new Map();
+  for (const g of allGames) {
+    if (g.player === teammate) {
+      teamByDate.set(g.date, !g.dnp);
+    }
+  }
+
+  const withGames = [];
+  const withoutGames = [];
+  for (const g of playerApps) {
+    const played = teamByDate.get(g.date);
+    if (played === true) withGames.push(g);
+    else if (played === false) withoutGames.push(g);
+    else {
+      // Teammate had no boxscore row on that team game date -> treat as absent
+      const sameTeamOnDate = allGames.some((x) => x.team === g.team && x.date === g.date && x.player !== player);
+      if (sameTeamOnDate) withoutGames.push(g);
+    }
+  }
+  return { withGames, withoutGames };
+}
+
+export function sgpCorrelation(allGames, legs) {
+  if (!Array.isArray(legs) || legs.length < 2) return null;
+  const maps = legs.map((leg) => {
+    const m = new Map();
+    for (const g of appearances(allGames, leg.player)) {
+      const v = statValue(g, leg.market);
+      if (!isNum(v)) continue;
+      const isUnder = leg.direction === "under";
+      const hit = isUnder ? (Number.isInteger(leg.threshold) ? v <= leg.threshold : v < leg.threshold) : v >= leg.threshold;
+      m.set(g.date, hit);
+    }
+    return m;
+  });
+
+  const sharedDates = [...maps[0].keys()].filter((d) => maps.every((m) => m.has(d)));
+  if (!sharedDates.length) return { bothHit: 0, sharedGames: 0, combinedPct: null, independentPct: null, correlationLift: null };
+
+  let bothHit = 0;
+  for (const d of sharedDates) {
+    if (maps.every((m) => m.get(d) === true)) bothHit++;
+  }
+  const combinedPct = (bothHit / sharedDates.length) * 100;
+  const indProbs = maps.map((m) => {
+    const hits = sharedDates.filter((d) => m.get(d) === true).length;
+    return hits / sharedDates.length;
+  });
+  const independentPct = indProbs.reduce((a, b) => a * b, 1) * 100;
+  const correlationLift = combinedPct - independentPct;
+
+  return { bothHit, sharedGames: sharedDates.length, combinedPct, independentPct, correlationLift };
+}
+
+export function parseQueryFilter(query) {
+  const q = String(query || "").toLowerCase().trim();
+  if (!q) return null;
+  const out = {};
+
+  if (/\bunder\b/.test(q)) out.direction = "under";
+  else if (/\bover\b/.test(q)) out.direction = "over";
+
+  if (/\bhome\b/.test(q)) out.ha = "H";
+  else if (/\baway\b|\broad\b/.test(q)) out.ha = "A";
+
+  const marketAliases = [
+    ["pra", /\bpra\b/],
+    ["fg3m", /\b(3pm|3pt|threes|three)\b/],
+    ["tov", /\b(tov|turnovers?)\b/],
+    ["stl", /\b(stl|steals?)\b/],
+    ["blk", /\b(blk|blocks?)\b/],
+    ["sb", /\b(stocks|s\+b)\b/],
+    ["pts", /\b(pts|points?)\b/],
+    ["reb", /\b(reb|rebounds?)\b/],
+    ["ast", /\b(ast|assists?)\b/],
+    ["pr", /\bpr\b/],
+    ["pa", /\bpa\b/],
+    ["ra", /\bra\b/],
+  ];
+  for (const [key, rx] of marketAliases) {
+    if (rx.test(q)) { out.market = key; break; }
+  }
+
+  const pctMatch = q.match(/(?:>=|at least|min)?\s*(\d{2,3})\s*%/);
+  if (pctMatch) out.minPct = Math.min(100, Number(pctMatch[1]));
+
+  const threshMatch = q.replace(/\d+\s*%/g, "").match(/(\d+(?:\.\d+)?)\+?/);
+  if (threshMatch) out.threshold = Number(threshMatch[1]);
+
+  return Object.keys(out).length ? out : null;
 }
 
 const FIELDS = {
