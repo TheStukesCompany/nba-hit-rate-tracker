@@ -63,7 +63,7 @@ Set these in Netlify Environment Variables:
 
 ## Credits
 
-Created by **Julius Stukes Jr**, on behalf of **Stukes Advisory Group, LLC** · [thestukescompany.com](https://thestukescompany.com)
+Created on behalf of **Stukes Advisory Group, LLC** · [thestukescompany.com](https://thestukescompany.com)
 
 ---
 
