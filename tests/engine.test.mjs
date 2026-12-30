@@ -166,7 +166,8 @@ test("seed is rebounds-only, unverified", () => {
 
 test("decade seasons, inferSeason, filterBySeason, isCrossSeason", () => {
   assert.equal(DECADE_SEASONS[0], "2026-27");
-  assert.equal(DECADE_SEASONS[DECADE_SEASONS.length - 1], "2020-21");
+  assert.equal(DECADE_SEASONS[DECADE_SEASONS.length - 1], "2023-24");
+  assert.equal(DECADE_SEASONS.length, 4);
   assert.equal(inferSeason("2023-10-24"), "2023-24");
   assert.equal(inferSeason("2024-04-14"), "2023-24");
   assert.equal(inferSeason("2020-12-25"), "2020-21");

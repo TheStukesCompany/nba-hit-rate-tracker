@@ -6,6 +6,7 @@ import {
 import { SEED } from './data.js';
 import { renderBarChart } from './charts.js';
 import { AuthClient } from './auth.js';
+import { NBA_TEAMS } from './teams.js';
 
 const LS_KEY = 'nbaHitRate.imported.v1';
 const MARKETS = {
@@ -87,6 +88,8 @@ const ui = {
   tMinPct: 70,
   tMinN: 3,
   slip: [],
+  selectedTeam: '',
+  rostersCache: {},
   modalPlayer: null,
   modalMarket: 'pts',
   modalThreshold: 20,
@@ -99,6 +102,7 @@ const TABS = {
   trends: 'Hot Trends & Slip',
   master: 'Player Master Table',
   team: 'Team Scoring',
+  rosters: 'Teams & Rosters',
   cons: 'Consistency',
   log: 'Game Log',
   import: 'Import & Sync',
@@ -112,7 +116,7 @@ const winSelect = (id, val) => {
 };
 const seasonSelect = (id = 'seasonSel', val = ui.season) => {
   const pro = auth.isPro();
-  const opts = [['all', 'All 2020s (Decade)'], ...DECADE_SEASONS.map((s) => [s, `${s} Season`])];
+  const opts = [['all', 'All 4 Seasons (2023–27)'], ...DECADE_SEASONS.map((s) => [s, `${s} Season`])];
   return `<select id="${id}">${opts.map(([v, l]) => {
     const locked = !pro && v !== '2026-27';
     return `<option value="${v}" ${v === val ? 'selected' : ''}>${l}${locked ? ' (Pro)' : ''}</option>`;
@@ -587,7 +591,7 @@ function viewImport() {
     <div class="card">
       <div class="controls">
         <select id="backfillSeasonSel">${DECADE_SEASONS.map((s) => `<option value="${s}">${s} Season</option>`).join('')}</select>
-        <button class="btn" id="backfillBtn">Load Decade Season Data (2020–2026)</button>
+        <button class="btn" id="backfillBtn">Load Season Data (2023–2027)</button>
         <span class="muted">Pulls real historical games for the selected season via BALLDONTLIE / ESPN Public Feed.</span>
       </div>
       <div id="backfillMsg">${backfillMsg}</div>
@@ -808,7 +812,88 @@ const LEGAL_COPY = {
   disclaimer: ['Research Disclaimer', '<p>Historical hit rates are research indicators, not guarantees or predictions of future performance. Always verify player active/injury status and official starting lineups close to tip-off.</p>'],
 };
 
-const VIEWS = { slate: viewSlate, trends: viewTrends, master: viewMaster, team: viewTeam, cons: viewCons, log: viewLog, import: viewImport, dq: viewDQ };
+function viewRosters(s) {
+  if (ui.selectedTeam) {
+    const team = NBA_TEAMS.find((t) => t.abbr === ui.selectedTeam);
+    if (!team) { ui.selectedTeam = ''; return viewRosters(s); }
+    const apiRoster = ui.rostersCache[team.abbr] || [];
+    const loggedPlayers = [...new Set(s.playerGames.filter((g) => g.team === team.abbr).map((g) => g.player))];
+    const byName = new Map();
+    for (const p of apiRoster) byName.set(p.name, p);
+    for (const name of loggedPlayers) {
+      if (!byName.has(name)) byName.set(name, { name, jersey: '', pos: '', height: '', weight: '', experience: '' });
+    }
+    const roster = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const tRow = teamRows(filterBySeason(s.teamGames, ui.season), 'season').find((r) => r.team === team.abbr);
+
+    const rosterTable = roster.length ? `
+      <div class="tablewrap"><table><thead><tr>
+        <th>Player</th><th>#</th><th>Pos</th><th>Height</th><th>Weight</th><th>Exp</th><th>L5 Pts</th><th>L5 Reb</th><th>L5 Ast</th>
+      </tr></thead><tbody>
+        ${roster.map((p) => {
+          const apps = appearances(s.playerGames, p.name).slice(0, 5);
+          const avg = (k) => {
+            const vals = apps.map((g) => g[k]).filter((v) => typeof v === 'number' && Number.isFinite(v));
+            return vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) : '—';
+          };
+          return `<tr>
+            <td>${playerButton(p.name)}</td>
+            <td class="num">${esc(p.jersey) || '—'}</td>
+            <td>${esc(p.pos) || '—'}</td>
+            <td>${esc(p.height) || '—'}</td>
+            <td>${esc(p.weight) || '—'}</td>
+            <td class="muted">${esc(p.experience) || '—'}</td>
+            <td class="num">${avg('pts')}</td>
+            <td class="num">${avg('reb')}</td>
+            <td class="num">${avg('ast')}</td>
+          </tr>`;
+        }).join('')}
+      </tbody></table></div>` : empty(`Roster for ${team.name} not loaded yet. Click "Load Live Roster" above.`);
+
+    return `
+      <div class="controls">
+        <button class="btn" id="backTeamsBtn">&larr; All 30 NBA Teams</button>
+        <button class="btn btn-primary" id="loadTeamRosterBtn" data-team="${esc(team.abbr)}">Load Live Roster</button>
+      </div>
+      <div class="card">
+        <h2 style="margin:0 0 4px">${esc(team.name)} (${esc(team.abbr)})</h2>
+        <div class="muted">${esc(team.conf)}ern Conference · ${esc(team.div)} Division</div>
+        ${tRow ? `<div class="grid-cards" style="margin-top:12px">
+          <div class="stat-box"><div class="lbl">GP</div><div class="val">${tRow.gp}</div></div>
+          <div class="stat-box"><div class="lbl">PPG</div><div class="val">${fmtNum(tRow.ppg)}</div></div>
+          <div class="stat-box"><div class="lbl">Opp PPG</div><div class="val">${fmtNum(tRow.oppPpg)}</div></div>
+          <div class="stat-box"><div class="lbl">Def Rank</div><div class="val">${tRow.defRank ? `#${tRow.defRank}` : '—'}</div></div>
+        </div>` : ''}
+      </div>
+      ${rosterTable}`;
+  }
+
+  const east = NBA_TEAMS.filter((t) => t.conf === 'East');
+  const west = NBA_TEAMS.filter((t) => t.conf === 'West');
+  const renderConf = (label, list) => `
+    <div class="card">
+      <h3 style="margin-top:0">${label}ern Conference (15)</h3>
+      <div class="grid-cards">
+        ${list.map((t) => {
+          const count = (ui.rostersCache[t.abbr]?.length) || [...new Set(s.playerGames.filter((g) => g.team === t.abbr).map((g) => g.player))].length;
+          return `<button class="stat-box" style="text-align:left;cursor:pointer;color:var(--text)" data-open-team="${esc(t.abbr)}">
+            <div class="lbl">${esc(t.div)} · ${esc(t.abbr)}</div>
+            <div style="font-weight:700;font-size:15px;margin-top:2px">${esc(t.name)}</div>
+            <div class="muted" style="margin-top:4px">${count ? `${count} player(s)` : 'Click to view team page'}</div>
+          </button>`;
+        }).join('')}
+      </div>
+    </div>`;
+
+  return `
+    <div class="controls">
+      <span class="muted">Select any of the 30 NBA teams to open its dedicated team page &amp; roster.</span>
+    </div>
+    ${renderConf('East', east)}
+    ${renderConf('West', west)}`;
+}
+
+const VIEWS = { slate: viewSlate, trends: viewTrends, master: viewMaster, team: viewTeam, rosters: viewRosters, cons: viewCons, log: viewLog, import: viewImport, dq: viewDQ };
 
 function render() {
   renderHeaderStatus();
@@ -949,6 +1034,33 @@ view.addEventListener('click', async (e) => {
     return;
   }
   if (e.target.id === 'clearSlipBtn') { ui.slip = []; render(); return; }
+  const openTeam = e.target.closest('[data-open-team]');
+  if (openTeam) {
+    ui.selectedTeam = openTeam.dataset.openTeam;
+    render();
+    if (!ui.rostersCache[ui.selectedTeam]) {
+      fetch(`/api/rosters?team=${encodeURIComponent(ui.selectedTeam)}`)
+        .then((r) => r.ok ? r.json() : null)
+        .then((j) => {
+          if (j?.rosters?.[ui.selectedTeam]) {
+            ui.rostersCache[ui.selectedTeam] = j.rosters[ui.selectedTeam];
+            render();
+          }
+        }).catch(() => {});
+    }
+    return;
+  }
+  if (e.target.id === 'backTeamsBtn') { ui.selectedTeam = ''; render(); return; }
+  if (e.target.id === 'loadTeamRosterBtn') {
+    const abbr = e.target.dataset.team;
+    try {
+      const res = await fetch(`/api/rosters?team=${encodeURIComponent(abbr)}`);
+      const json = await res.json();
+      if (json?.rosters?.[abbr]) ui.rostersCache[abbr] = json.rosters[abbr];
+    } catch { /* ignore */ }
+    render();
+    return;
+  }
   if (e.target.id === 'impBtn') doImport();
   if (e.target.id === 'refreshLiveBtn') { await fetchLiveData(); }
   if (e.target.id === 'backfillBtn') {

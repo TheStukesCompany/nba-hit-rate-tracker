@@ -2,7 +2,7 @@ const BDL_BASE = "https://api.balldontlie.io/v1";
 const ODDS_BASE = "https://api.the-odds-api.com/v4/sports/basketball_nba";
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
 
-export const DECADE_SEASONS = ["2026-27", "2025-26", "2024-25", "2023-24", "2022-23", "2021-22", "2020-21"];
+export const DECADE_SEASONS = ["2026-27", "2025-26", "2024-25", "2023-24"];
 
 export function seasonStartYear(seasonStr) {
   const m = /^(\d{4})-\d{2}$/.exec(String(seasonStr || "").trim());

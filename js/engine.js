@@ -1,4 +1,4 @@
-export const DECADE_SEASONS = ["2026-27", "2025-26", "2024-25", "2023-24", "2022-23", "2021-22", "2020-21"];
+export const DECADE_SEASONS = ["2026-27", "2025-26", "2024-25", "2023-24"];
 
 export const THRESHOLDS = {
   pts: [20, 25, 30],
